@@ -195,9 +195,23 @@ local function makeMover(i)
         return f:GetLeft() or 0, f:GetBottom() or 0
     end
 
-    function mover.setPosition(x, y)
+    -- Docked, a position is stored as the offset from the bar's top-left rather
+    -- than as px/py, so dragging or typing one keeps the panel docked and it goes
+    -- on following the bar. Whole pixels, to match the panel's offset steppers.
+    local function store(x, y)
         local d = getPanel(i)
-        d.px, d.py = x, y
+        local barFrame = dockBarFrame(d)
+        local bl, bt = barFrame and barFrame:GetLeft(), barFrame and barFrame:GetTop()
+        if bl and bt then
+            d.dockOffsetX = math.floor(x - bl + 0.5)
+            d.dockOffsetY = math.floor(y - bt + 0.5)
+        else
+            d.px, d.py = x, y
+        end
+    end
+
+    function mover.setPosition(x, y)
+        store(x, y)
         applyPosition(i)
         if addon.ChatDock then addon.ChatDock.reapply() end
     end
@@ -209,11 +223,13 @@ local function makeMover(i)
     function mover.savePosition()
         local f = frames[i]
         if not f then return end
-        local d = getPanel(i)
         local x, y = f:GetLeft(), f:GetBottom()
         local moved = not mover._enterX or not x
             or math.abs(x - mover._enterX) > 0.5 or math.abs(y - mover._enterY) > 0.5
-        d.px, d.py = x, y
+        if x and y then store(x, y) end
+        -- StopMovingOrSizing leaves the frame on a UIParent anchor; put a docked
+        -- panel back on its bar.
+        applyPosition(i)
         if moved and addon.ChatDock then addon.ChatDock.reapply() end
     end
 
@@ -223,9 +239,6 @@ local function makeMover(i)
         local f = getOrCreateFrame(i)
         local d = getPanel(i)
         if not d.enabled then return end
-        -- Docked position is driven by the offset fields, not by dragging —
-        -- dragging it here would just snap back on the next refresh().
-        if dockBarFrame(d) then return end
         mover._enterX, mover._enterY = f:GetLeft(), f:GetBottom()
         f:SetFrameStrata("TOOLTIP")
         addon.ShowEditBox(f)
@@ -242,6 +255,12 @@ local function makeMover(i)
             local sx, sy = self._clickX or x, self._clickY or y
             if math.abs(x - sx) < 4 and math.abs(y - sy) < 4 and addon.UI then
                 addon.UI.OpenPositionEditor(mover, self)
+            else
+                -- Store the drop right away, so a docked panel goes back onto its
+                -- bar's anchor and keeps following it.
+                local l, b = self:GetLeft(), self:GetBottom()
+                if l and b then store(l, b) end
+                applyPosition(i)
             end
         end)
     end

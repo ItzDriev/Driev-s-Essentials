@@ -431,7 +431,8 @@ end
 
 -- Adds the Particles entry to core's settings sidebar. Because this lives in
 -- the module, disabling the addon removes the tab entirely.
-UI.RegisterTab({ key = "particles", label = "Particles", order = 20, build = buildParticlesPanel,
+UI.RegisterTab({ key = "particles", label = "Particles", order = 20, group = "combat",
+    desc = "Particle density per raid encounter", build = buildParticlesPanel,
     status = function()
         local d = addon.db and addon.db.settings and addon.db.settings.particles
         return d and d.enabled or false

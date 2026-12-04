@@ -14,17 +14,18 @@ local LSM = LibStub and LibStub("LibSharedMedia-3.0", true)
 -- it's guaranteed present. Must match the whisperSound default below.
 local DEFAULT_SOUND = "Driev Whisper"
 
--- LSM validates that sound paths end in .ogg or .mp3 and silently rejects
--- anything else, so these must stay .ogg.
+-- LSM only accepts string paths under Interface\ (newer builds raise an error,
+-- older ones silently drop it), so Blizzard's own sounds go in as FileDataIDs.
+-- IDs from wago.tools' listfile; PlaySoundFile takes either form.
 local BUILTIN_SOUNDS = {
     [DEFAULT_SOUND]  = [[Interface\AddOns\DrievsEssentials_Chat\Media\Whisper.ogg]],
-    ["Whisper"]      = [[Sound\Interface\iTellMessage.ogg]],
-    ["Ready Check"]  = [[Sound\Interface\ReadyCheck.ogg]],
-    ["Raid Warning"] = [[Sound\Interface\RaidWarning.ogg]],
-    ["Level Up"]     = [[Sound\Interface\LevelUp.ogg]],
-    ["Map Ping"]     = [[Sound\Interface\MapPing.ogg]],
-    ["Auction Open"] = [[Sound\Interface\AuctionWindowOpen.ogg]],
-    ["Bell Toll"]    = [[Sound\Doodad\BellTollAlliance.ogg]],
+    ["Whisper"]      = 567421, -- sound\interface\itellmessage.ogg
+    ["Ready Check"]  = 567409, -- sound\interface\readycheck.ogg
+    ["Raid Warning"] = 567397, -- sound\interface\raidwarning.ogg
+    ["Level Up"]     = 567431, -- sound\interface\levelup.ogg
+    ["Map Ping"]     = 567416, -- sound\interface\mapping.ogg
+    ["Auction Open"] = 567482, -- sound\interface\auctionwindowopen.ogg
+    ["Bell Toll"]    = 566564, -- sound\doodad\belltollalliance.ogg
 }
 
 if LSM then

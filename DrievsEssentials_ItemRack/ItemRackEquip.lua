@@ -27,23 +27,99 @@ IR.AbortReasons = {
     "Not enough room.",
     "Something is on the cursor.",
     "In spell targeting mode.",
-    "Another swap is in progress.",
 }
 
 -- Monotonic count of moves handed to the client, only ever compared against
 -- itself to answer "did that pass do anything at all?" — see the watchdog.
 local moveCount = 0
 
+-- ── When gear may move ───────────────────────────────────────────────────────
+-- The game has a bug no addon can undo: a swap request it refuses or loses
+-- leaves both items locked, undraggable even by hand, until a relog. What makes
+-- that happen is timing — a swap sent hard on the heels of another one (spamming
+-- set keys), or still in flight as combat starts. Nothing can stop a pull landing
+-- mid-swap, but everything below exists so this engine never volunteers a swap
+-- at a moment like that. Each guard is a switch and (where it has one) a time
+-- in General > Stuck Protection, read live, so ruling one out is a click.
+
+-- Seconds the inventory has to sit quiet (no lock traffic, nothing handed over)
+-- before another SET swap starts; 0 with the guard off. Passes within one swap
+-- don't wait on it.
+local function swapSpacing()
+    local d = getData()
+    if not d.swapSpacingOn then return 0 end
+    return d.swapSpacing or 0.5
+end
+
+-- Equipment can't change: in combat, dead, or within IR.CombatGrace() of leaving
+-- either (ItemRack.lua, beside the handler that starts it).
+function IR.CombatBlocksSwaps()
+    if UnitAffectingCombat("player") or InCombatLockdown() or IR.IsPlayerReallyDead() then
+        return true
+    end
+    return IR.combatEndedAt ~= nil and GetTime() - IR.combatEndedAt < IR.CombatGrace()
+end
+
+-- Whether a set swap has to queue rather than start now. In combat nothing is
+-- moved anyway — EquipSet only writes the combat queue — so the spacing rule
+-- doesn't hold that up.
+local function mustWait()
+    if IR.IsCasting() or IR.setSwapping or IR.AnythingLocked() then return true end
+    if IR.CombatBlocksSwaps() then return false end
+    return IR.lastItemActivity ~= nil and GetTime() - IR.lastItemActivity < swapSpacing()
+end
+
+function IR.ReadyForNextSwap() return not mustWait() end
+
 -- ── Deferred sets ────────────────────────────────────────────────────────────
+
+-- The user's own pick of one of their sets, as opposed to an event's or an
+-- internal staging set's.
+local function isManualPick(entry)
+    return not entry[3] and not string.match(entry[1], "^~")
+end
+
+local function requestSlots(entry)
+    local set = DB().sets[entry[1]]
+    if not set then return {} end
+    if entry[2] == IR.UnequipSet then return set.old or {} end
+    return IR.ResolveConditionals(set) or {}
+end
+
+-- A newer request makes an older one pointless when it's the same set (equip or
+-- unequip, the last word wins) or it writes every slot the older one would.
+local function supersedes(newer, older)
+    if newer[1] == older[1] then return true end
+    local mine = requestSlots(newer)
+    for slot in pairs(requestSlots(older)) do
+        if mine[slot] == nil then return false end
+    end
+    return true
+end
 
 -- `arg` is passed back to fn as its second argument when the deferred call
 -- finally runs, so a queued equip still knows it came from an event rather than
 -- from the user (see IR.EquipSet).
 function IR.AddSetToSetsWaiting(setname, fn, arg)
-    for _, entry in ipairs(IR.SetsWaiting) do
-        if entry[1] == setname and entry[2] == fn then return end
+    local entry = { setname, fn, arg }
+    if getData().latestPickWins and isManualPick(entry) then
+        -- Spamming between sets queues a pick per press, but by the time the
+        -- engine is free only the last is still wanted — and running every one
+        -- in turn is a burst of back-to-back swaps, the very timing that gets
+        -- items stuck. So a newer pick drops each older one it covers. Events and
+        -- staging sets aren't the user changing their mind, and still run in turn.
+        for i = #IR.SetsWaiting, 1, -1 do
+            local queued = IR.SetsWaiting[i]
+            if isManualPick(queued) and supersedes(entry, queued) then
+                table.remove(IR.SetsWaiting, i)
+            end
+        end
+    else
+        for _, queued in ipairs(IR.SetsWaiting) do
+            if queued[1] == setname and queued[2] == fn then return end
+        end
     end
-    table.insert(IR.SetsWaiting, { setname, fn, arg })
+    table.insert(IR.SetsWaiting, entry)
     IR.WatchSwapEngine()
 end
 
@@ -64,10 +140,13 @@ end
 -- and eventually gives up loudly rather than blocking every later swap.
 local WATCHDOG_TICK = 0.5
 
--- Retries that moved nothing before the swap is written off. A pass that manages
--- even one move resets it, so this only counts genuinely stuck attempts — and
--- ticks spent waiting on locks, a cast or combat don't count at all.
-local WATCHDOG_GIVEUP = 6
+-- Retries that moved nothing before the swap is written off, from Stuck
+-- Protection's seconds. A pass that manages even one move resets it, so this
+-- only counts genuinely stuck attempts — and ticks spent waiting on locks, a
+-- cast or combat don't count at all.
+local function giveUpTicks()
+    return math.max(1, math.ceil((getData().giveUpAfter or 3) / WATCHDOG_TICK - 1e-6))
+end
 
 local watchTimer, idleTicks = nil, 0
 
@@ -83,9 +162,19 @@ local function giveUpOnSwap()
     IR.setSwapping = nil
     wipe(IR.SwapList)
     IR.ClearPendingEquip()
-    IR.Print("Gave up on \"" .. tostring(setname) .. "\". "
-        .. (IR.AbortReasons[IR.AbortSwap] or "Nothing would move.")
-        .. " Sets can be equipped again once that's sorted.")
+    -- An item the game has held locked this long isn't settling, and no amount
+    -- of retrying moves it — that one gets named, with the only real fix.
+    local after = IR.StuckLockAfter()
+    local stuck = after and IR.LockedItems(after) or {}
+    if #stuck > 0 then
+        IR.Print("Gave up on \"" .. tostring(setname) .. "\": the game has "
+            .. table.concat(stuck, ", ") .. " locked and won't let go. That's the "
+            .. "client, not Item Rack — only a relog frees it. Everything else still swaps.")
+    else
+        IR.Print("Gave up on \"" .. tostring(setname) .. "\". "
+            .. (IR.AbortReasons[IR.AbortSwap] or "Nothing would move.")
+            .. " Sets can be equipped again once that's sorted.")
+    end
     IR.AbortSwap, IR.abortReported = nil, nil
     if IR.UpdateCurrentSet then IR.UpdateCurrentSet() end
 end
@@ -93,11 +182,11 @@ end
 local function watchdogTick()
     watchTimer = nil
 
-    -- Locks still held means the client really is mid-move — the healthy case,
-    -- driven by ITEM_LOCK_CHANGED. Casting, combat and death each end on their own
-    -- and have their own handler, so none of them is a stall.
-    if IR.AnythingLocked() or IR.IsCasting()
-        or UnitAffectingCombat("player") or IR.IsPlayerReallyDead() then
+    -- Locks still settling means the client really is mid-move — the healthy
+    -- case, driven by ITEM_LOCK_CHANGED (a lock that never settles stops counting,
+    -- see IR.AnythingLocked). Casting, combat and death each end on their own and
+    -- have their own handler, so none of them is a stall.
+    if IR.AnythingLocked() or IR.IsCasting() or IR.CombatBlocksSwaps() then
         IR.WatchSwapEngine()
         return
     end
@@ -109,9 +198,9 @@ local function watchdogTick()
             idleTicks = 0
         else
             idleTicks = idleTicks + 1
-            if idleTicks >= WATCHDOG_GIVEUP and IR.setSwapping then giveUpOnSwap() end
+            if idleTicks >= giveUpTicks() and IR.setSwapping then giveUpOnSwap() end
         end
-    elseif #IR.SetsWaiting > 0 then
+    elseif #IR.SetsWaiting > 0 and IR.ReadyForNextSwap() then
         -- One per tick, matching the lock handler: each of these is a full
         -- EquipSet that may well hand the client more moves to settle.
         IR.ProcessSetsWaiting()
@@ -137,25 +226,28 @@ end
 
 -- ── Moving items ─────────────────────────────────────────────────────────────
 
+-- Whether the client holds a lock on a location; a nil slot means `bag` is an
+-- equipment slot.
+local function isLocked(bag, slot)
+    if slot then return select(3, GetContainerItemInfo(bag, slot)) and true or false end
+    return IsInventoryItemLocked(bag) and true or false
+end
+
 -- fromBag/toBag with a nil slot means an equipment slot rather than a container.
--- Every abort reason here is transient, so the caller retries after the next
--- lock settle rather than reporting a hard failure.
+-- Returns true once the move is handed to the client. The cursor and targeting
+-- block every move, so they stop the whole pass through IR.AbortSwap; a locked
+-- item only blocks its own move, so that just returns false and the rest of
+-- the set still goes in. Every reason is transient, so the caller retries after
+-- the next lock settle rather than reporting a hard failure.
 function IR.MoveItem(fromBag, fromSlot, toBag, toSlot)
-    local abort
     if CursorHasItem() then
-        abort = 2
+        IR.AbortSwap = 2
+        return false
     elseif SpellIsTargeting() then
-        abort = 3
-    elseif (not fromSlot and IsInventoryItemLocked(fromBag))
-        or (not toSlot and IsInventoryItemLocked(toBag)) then
-        abort = 4
-    elseif (fromSlot and select(3, GetContainerItemInfo(fromBag, fromSlot)))
-        or (toSlot and select(3, GetContainerItemInfo(toBag, toSlot))) then
-        abort = 4
-    end
-    if abort then
-        IR.AbortSwap = abort
-        return
+        IR.AbortSwap = 3
+        return false
+    elseif isLocked(fromBag, fromSlot) or isLocked(toBag, toSlot) then
+        return false
     end
 
     if fromSlot then
@@ -171,7 +263,27 @@ function IR.MoveItem(fromBag, fromSlot, toBag, toSlot)
         if toBag == INVSLOT_AMMO then toBag = INVSLOT_RANGED end
         PickupInventoryItem(toBag)
     end
+    IR.lastItemActivity = GetTime()
+
+    -- A drop the client refused leaves the source item in hand, its slot locked;
+    -- one that went through but displaced the old item onto the cursor leaves
+    -- THAT there. Either way it goes straight back into the source slot — which
+    -- undoes the first and completes the second — and is never left held. Which
+    -- one happened can't be told yet, so the slot stays listed and the next pass
+    -- sees for itself; nor does it count as a move, or a slot the client keeps
+    -- refusing would look like progress to the watchdog forever. Switched off in
+    -- Stuck Protection, the item is left in hand as it always used to be.
+    if getData().returnRefused and CursorHasItem() then
+        if fromSlot then
+            PickupContainerItem(fromBag, fromSlot)
+        else
+            PickupInventoryItem(fromBag)
+        end
+        if CursorHasItem() then ClearCursor() end
+        return false
+    end
     moveCount = moveCount + 1
+    return true
 end
 local MoveItem = IR.MoveItem
 
@@ -265,9 +377,113 @@ local function weaponEnchantedWith(def)
     return false
 end
 
+local function weaponEnchantReadout()
+    return "Weapon enchants: " .. (IR.WeaponEnchantName(16) or "none")
+        .. "  |  " .. (IR.WeaponEnchantName(17) or "none")
+end
+
+-- ── World buffs ──────────────────────────────────────────────────────────────
+-- Matched by spell id first, then by the name those ids carry on this client, so
+-- a re-release that reissues a buff under a new id (Season of Discovery does) is
+-- still recognised, on any locale. `short` is the checkbox label; the editor's
+-- centre column has room for two columns of short names and not one of long ones.
+IR.WorldBuffs = {
+    { key = "dmf",         short = "Sayge's (DMF)", name = "Sayge's Dark Fortune (any)",
+      ids = { 23735, 23736, 23737, 23738, 23766, 23767, 23768, 23769 } },
+    { key = "warchief",    short = "Warchief's",    name = "Warchief's Blessing",              ids = { 16609 } },
+    { key = "rallyingCry", short = "Rallying Cry",  name = "Rallying Cry of the Dragonslayer", ids = { 22888 } },
+    { key = "zandalar",    short = "Zandalar",      name = "Spirit of Zandalar",               ids = { 24425 } },
+    { key = "slipkik",     short = "Slip'kik's",    name = "Slip'kik's Savvy",                 ids = { 22820 } },
+    { key = "fengus",      short = "Fengus'",       name = "Fengus' Ferocity",                 ids = { 22817 } },
+    { key = "moldar",      short = "Mol'dar's",     name = "Mol'dar's Moxie",                  ids = { 22818 } },
+    { key = "songflower",  short = "Songflower",    name = "Songflower Serenade",              ids = { 15366 } },
+}
+
+local worldBuffByID = {}
+for _, buff in ipairs(IR.WorldBuffs) do
+    for _, id in ipairs(buff.ids) do worldBuffByID[id] = buff.key end
+end
+
+local function spellName(id)
+    if C_Spell and C_Spell.GetSpellInfo then
+        local info = C_Spell.GetSpellInfo(id)
+        return info and info.name
+    end
+    return GetSpellInfo and (GetSpellInfo(id))
+end
+
+-- Built on first use and rebuilt until every id has answered: spell data can
+-- still be arriving at login.
+local worldBuffByName
+local function worldBuffNames()
+    if worldBuffByName then return worldBuffByName end
+    local names, complete = {}, true
+    for id, key in pairs(worldBuffByID) do
+        local name = spellName(id)
+        if name then names[name] = key else complete = false end
+    end
+    if complete then worldBuffByName = names end
+    return names
+end
+
+-- Same two aura APIs as elsewhere: C_UnitAuras where it exists, UnitBuff else.
+local function readBuff(index)
+    if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
+        local a = C_UnitAuras.GetAuraDataByIndex("player", index, "HELPFUL")
+        if not a then return nil end
+        return a.name, a.spellId
+    end
+    if not UnitBuff then return nil end
+    local name, _, _, _, _, _, _, _, _, spellId = UnitBuff("player", index)
+    return name, spellId
+end
+
+-- [buff key] = true for every world buff on the player. Memoised like the
+-- conditional answers below (and for the same redraw storms), since this check's
+-- answer depends on per-set ticks and can't be cached itself.
+local BUFF_TTL = 0.25
+local buffsUp, buffsUpAt = {}, -BUFF_TTL
+function IR.WorldBuffsUp()
+    local now = GetTime()
+    if now - buffsUpAt <= BUFF_TTL then return buffsUp end
+    buffsUpAt = now
+    wipe(buffsUp)
+    local byName = worldBuffNames()
+    for i = 1, 40 do
+        local name, spellId = readBuff(i)
+        if not name then break end
+        local key = (spellId and worldBuffByID[spellId]) or byName[name]
+        if key then buffsUp[key] = true end
+    end
+    return buffsUp
+end
+
+-- Holds once every ticked buff is gone. Nothing ticked never holds: "all of
+-- nothing is missing" would otherwise swap the set on every equip.
+local function worldBuffsMissing(def, opts)
+    if not opts then return false end
+    local up, any = IR.WorldBuffsUp(), false
+    for _, buff in ipairs(def.options) do
+        if opts[buff.key] then
+            if up[buff.key] then return false end
+            any = true
+        end
+    end
+    return any
+end
+
+local function worldBuffReadout()
+    local up, n = IR.WorldBuffsUp(), 0
+    for _ in pairs(up) do n = n + 1 end
+    return "World buffs on you: " .. n .. " of " .. #IR.WorldBuffs .. " (green above)"
+end
+
 -- Order matters twice over: it's the order the editor's dropdown lists them, and
 -- the order they're applied in, so a slot two live conditionals both claim ends
 -- up with the later one's item.
+--
+-- A conditional with `options` takes per-set ticks from that list, saved under
+-- set.condOptions[key] and handed to check() as its second argument.
 IR.Conditionals = {
     {
         key     = "denseSharpening",
@@ -278,6 +494,7 @@ IR.Conditionals = {
         desc    = "Holds while either weapon shows |cffffffffSharpened +8|r — what a Dense "
                .. "Sharpening Stone applies.",
         check   = function(self) return weaponEnchantedWith(self) end,
+        readout = weaponEnchantReadout,
     },
     {
         key     = "consecratedSharpening",
@@ -289,6 +506,7 @@ IR.Conditionals = {
         desc    = "Holds while either weapon shows |cffffffff+100 Attack Power vs Undead|r "
                .. "— what a Consecrated Sharpening Stone applies.",
         check   = function(self) return weaponEnchantedWith(self) end,
+        readout = weaponEnchantReadout,
     },
     {
         key     = "elementalSharpening",
@@ -297,6 +515,16 @@ IR.Conditionals = {
         desc    = "Holds while either weapon shows |cffffffffCritical +2%|r — what an "
                .. "Elemental Sharpening Stone applies.",
         check   = function(self) return weaponEnchantedWith(self) end,
+        readout = weaponEnchantReadout,
+    },
+    {
+        key     = "lostWorldBuffs",
+        label   = "Lost World Buffs",
+        options = IR.WorldBuffs,
+        desc    = "Holds while |cffffffffevery|r world buff ticked below is missing.",
+        check   = worldBuffsMissing,
+        readout = worldBuffReadout,
+        optionUp = function(_, key) return IR.WorldBuffsUp()[key] end,
     },
 }
 
@@ -313,7 +541,9 @@ end
 local CHECK_TTL = 0.25
 local checkCache, checkCacheAt = {}, 0
 
-local function conditionalHolds(def)
+local function conditionalHolds(def, opts)
+    -- Per-set ticks mean per-set answers, which one cache slot per key can't hold.
+    if def.options then return def.check(def, opts) and true or false end
     local now = GetTime()
     if now - checkCacheAt > CHECK_TTL then
         wipe(checkCache)
@@ -329,10 +559,11 @@ end
 
 -- Whether a conditional holds right now. By key rather than definition, so an
 -- unknown one (a set imported against a conditional this build doesn't have) is
--- simply false instead of an error.
-function IR.ConditionalHolds(key)
+-- simply false instead of an error. `opts` is the ticked options for a
+-- conditional that has them — the editor passes its unsaved working copy.
+function IR.ConditionalHolds(key, opts)
     local def = IR.GetConditional(key)
-    return (def and conditionalHolds(def)) or false
+    return (def and conditionalHolds(def, opts)) or false
 end
 
 -- The set's equip list with the overrides of every conditional that currently
@@ -346,7 +577,8 @@ function IR.ResolveConditionals(set)
     local merged
     for _, def in ipairs(IR.Conditionals) do
         local overrides = set.conditionals[def.key]
-        if overrides and next(overrides) and conditionalHolds(def) then
+        local opts = set.condOptions and set.condOptions[def.key]
+        if overrides and next(overrides) and conditionalHolds(def, opts) then
             if not merged then
                 merged = {}
                 for slot, id in pairs(equip) do merged[slot] = id end
@@ -441,6 +673,12 @@ function IR.IterateSwapList(setname)
     IR.AbortSwap = nil
     IR.ClearLockList()
 
+    -- A slot already holding what it wants is done, however it got there: a
+    -- move an earlier pass couldn't confirm may well have landed.
+    for slot, want in pairs(swap) do
+        if GetID(slot) == want then swap[slot] = nil end
+    end
+
     local skip
     for slot = 0, 19 do
         if skip or IR.AbortSwap then
@@ -454,8 +692,9 @@ function IR.IterateSwapList(setname)
                     return
                 end
                 if set.old then set.old[slot] = GetID(slot) end
-                MoveItem(slot, nil, bag, bagSlot)
-                swap[slot] = nil
+                -- Only a move actually handed over counts as done; one refused
+                -- stays listed for the next pass instead of being forgotten.
+                if MoveItem(slot, nil, bag, bagSlot) then swap[slot] = nil end
             else
                 local inv, bag, bagSlot = FindItem(swap[slot], true)
                 if bag then
@@ -470,21 +709,25 @@ function IR.IterateSwapList(setname)
                             -- reject — wasting the swap and marking the slot "done" so it's never retried.
                             IR.AbortSwap = 1
                             skip = true
+                        elseif isLocked(bag, bagSlot) or isLocked(16) or isLocked(17) then
+                            -- Checked up front, not left to MoveItem: the off hand going
+                            -- out with the two-hander then refused would leave both
+                            -- hands half-swapped.
+                            skip = true
                         else
                             if set.old then
                                 set.old[slot]     = GetID(slot)
                                 set.old[slot + 1] = GetID(slot + 1)
                             end
-                            MoveItem(17, nil, freeBag, freeSlot)
-                            MoveItem(bag, bagSlot, 16, nil)
-                            swap[slot]     = nil
-                            swap[slot + 1] = nil
+                            if MoveItem(17, nil, freeBag, freeSlot) and MoveItem(bag, bagSlot, 16, nil) then
+                                swap[slot]     = nil
+                                swap[slot + 1] = nil
+                            end
                             skip = true
                         end
                     else
                         if set.old then set.old[slot] = GetID(slot) end
-                        MoveItem(bag, bagSlot, slot, nil)
-                        swap[slot] = nil
+                        if MoveItem(bag, bagSlot, slot, nil) then swap[slot] = nil end
                     end
                 elseif inv == (slot + 1) and SameID(swap[slot + 1], GetID(slot)) then
                     -- The two paired slots (rings, trinkets, weapons) want to
@@ -493,9 +736,10 @@ function IR.IterateSwapList(setname)
                         set.old[slot]     = GetID(slot)
                         set.old[slot + 1] = GetID(slot + 1)
                     end
-                    MoveItem(slot, nil, slot + 1, nil)
-                    swap[slot]     = nil
-                    swap[slot + 1] = nil
+                    if MoveItem(slot, nil, slot + 1, nil) then
+                        swap[slot]     = nil
+                        swap[slot + 1] = nil
+                    end
                     skip = true
                 end
             end
@@ -530,6 +774,14 @@ end
 
 function IR.LockChangedDuringSetSwap()
     if IR.AnythingLocked() then return end
+    -- Follow-up passes never come back through EquipSet, so they need its gates
+    -- of their own — the lock debounce runs this whenever locks settle, which can
+    -- easily be just after a cast has started or a pull has landed. A move handed
+    -- over then is refused (PickupInventoryItem is blocked in combat; a swap
+    -- mid-cast is eaten), and a refused move is how an item ends up locked in
+    -- its bag until a relog. Stay parked: the watchdog sits out the cast or the
+    -- fight (and its grace window) and runs the pass once it's over.
+    if IR.IsCasting() or IR.CombatBlocksSwaps() then return end
     local setname = IR.setSwapping
     IR.setSwapping = nil
     IR.IterateSwapList(setname)
@@ -545,9 +797,9 @@ end
 
 -- Manual escape hatch: forgets every in-flight and queued swap and rebuilds the
 -- location cache. /reload can't do this — every value here is a plain Lua field
--- a reload already clears. What a reload can't touch is real client-side state
--- (an item stuck mid-move, still reported locked); this can't force that either,
--- but it stops the addon compounding it by acting on stale bookkeeping.
+-- a reload already clears. What neither can touch is a lock the client itself
+-- is holding with nothing in flight (an item that won't even drag by hand);
+-- only a relog frees that, and all this can do is say so and name it.
 function IR.UnstickSwap()
     -- Said out loud before any of it is cleared: if the engine ever wedges
     -- again, what it was wedged ON is the one thing worth knowing, and it's
@@ -557,7 +809,17 @@ function IR.UnstickSwap()
     if #IR.SetsWaiting > 0 then table.insert(stuck, #IR.SetsWaiting .. " set(s) queued") end
     if next(IR.CombatQueue) then table.insert(stuck, "items on the combat queue") end
     if IR.nowCasting       then table.insert(stuck, "thinks you're casting") end
-    if IR.AnythingLocked() then table.insert(stuck, "the game reports gear locked") end
+    -- An item on the cursor holds its own slot locked, and is the one lock that
+    -- can be let go of from here: ClearCursor puts it back where it came from.
+    local held = CursorHasItem()
+    if held then
+        table.insert(stuck, "an item on the cursor (put back)")
+        ClearCursor()
+    end
+    local locked = IR.LockedItems(0)
+    if #locked > 0 then
+        table.insert(stuck, "the game has " .. table.concat(locked, ", ") .. " locked")
+    end
     IR.Print(#stuck > 0 and ("Was: " .. table.concat(stuck, ", ") .. ".") or "Nothing was stuck.")
 
     stopWatch()
@@ -578,7 +840,18 @@ function IR.UnstickSwap()
     if IR.UpdateCombatQueue     then IR.UpdateCombatQueue()     end
     if IR.UpdateButtonLocks     then IR.UpdateButtonLocks()     end
     if IR.RefreshSetEditorInv   then IR.RefreshSetEditorInv()   end
-    IR.Print("Cleared. If gear still shows locked, that's the game itself still settling — give it a moment before trying again.")
+    if #locked > 0 and not held then
+        local after = IR.StuckLockAfter()
+        IR.Print("Cleared. " .. (after
+            and ("Item Rack stops waiting on a lock that sits unmoved for " .. after
+                .. " seconds, so other sets keep swapping. ")
+            or  ("Stuck Protection is set to wait on every lock however old, so sets "
+                .. "stay queued behind these. "))
+            .. "If they still won't drag by hand, the client has lost track of them — "
+            .. "only a relog frees them.")
+    else
+        IR.Print("Cleared.")
+    end
 end
 
 -- fromEvent marks a swap the events engine asked for rather than the user. Only
@@ -600,7 +873,10 @@ function IR.EquipSet(setname, fromEvent)
     -- second EquipSet landing there (what spamming the set button produces) would
     -- wipe() the shared SwapList out from under the first call's retries and
     -- overwrite setSwapping with its own name. Queuing means one runs at a time.
-    if IR.IsCasting() or IR.setSwapping or IR.AnythingLocked() then
+    --
+    -- mustWait also holds a fresh swap back until the last one has settled, so
+    -- spamming set keys can't fire swaps back to back (see swapSpacing).
+    if mustWait() then
         IR.AddSetToSetsWaiting(setname, IR.EquipSet, fromEvent)
         return
     end
@@ -618,7 +894,7 @@ function IR.EquipSet(setname, fromEvent)
     --
     -- Cleared before the swap list is worked out: a set matching worn gear produces
     -- an empty list and returns early, and still has to release the slots it owns.
-    if (UnitAffectingCombat("player") or IR.IsPlayerReallyDead()) and next(IR.CombatQueue) then
+    if IR.CombatBlocksSwaps() and next(IR.CombatQueue) then
         local alreadyQueued = IR.combatSet == setname
         IR.ClearCombatQueueForSet(set)
         -- Asking for the set that's already waiting cancels it rather than
@@ -657,8 +933,9 @@ function IR.EquipSet(setname, fromEvent)
     end
 
     -- Combat and death both block equipment changes outright, so everything is
-    -- handed to the combat queue and re-attempted the moment that clears.
-    if UnitAffectingCombat("player") or IR.IsPlayerReallyDead() then
+    -- handed to the combat queue and re-attempted once that (and its grace
+    -- window) clears.
+    if IR.CombatBlocksSwaps() then
         for slot, id in pairs(swap) do
             IR.AddToCombatQueue(slot, id)
             swap[slot] = nil
@@ -694,8 +971,10 @@ function IR.EquipSet(setname, fromEvent)
 end
 
 -- Restores whatever was worn before `setname` was equipped, via the internal
--- "~Unequip" staging set.
-function IR.UnequipSet(setname)
+-- "~Unequip" staging set. fromEvent, as for EquipSet, marks the events engine
+-- asking rather than the user — it decides whether a later pick replaces this
+-- one in the queue.
+function IR.UnequipSet(setname, fromEvent)
     -- Silent: every user-facing route here (slash, ToggleSet, the set buttons,
     -- the editor) already says its piece, and the events engine unwinding its
     -- stack would otherwise print once per active event.
@@ -703,8 +982,11 @@ function IR.UnequipSet(setname)
     local db  = DB()
     local set = setname and db.sets[setname]
     if not (set and set.old) then return end
-    if IR.AnythingLocked() then
-        IR.AddSetToSetsWaiting(setname, IR.UnequipSet)
+    -- The same wait EquipSet makes, taken here instead: queued as an unequip,
+    -- ~Unequip is only filled in once it runs, so a second unequip can't
+    -- overwrite it while it's still waiting its turn.
+    if mustWait() then
+        IR.AddSetToSetsWaiting(setname, IR.UnequipSet, fromEvent)
         return
     end
     local unequip = db.sets["~Unequip"].equip
@@ -729,7 +1011,7 @@ end
 -- menus, where the user picked exactly one thing.
 function IR.EquipItemByID(id, slot)
     if not id then return end
-    if IR.IsCasting() or UnitAffectingCombat("player") or IR.IsPlayerReallyDead() then
+    if IR.IsCasting() or IR.CombatBlocksSwaps() then
         IR.AddToCombatQueue(slot, id)
         return
     end
@@ -805,7 +1087,9 @@ function IR.ClearCombatQueueForSet(set)
 end
 
 function IR.ProcessCombatQueue()
-    if not IR.IsPlayerReallyDead() and next(IR.CombatQueue) then
+    -- Inside the grace window too: leaving combat schedules this again for when
+    -- that's over (see leftCombatOrDeath).
+    if not IR.CombatBlocksSwaps() and next(IR.CombatQueue) then
         local db      = DB()
         local staging = db.sets["~CombatQueue"].equip
         wipe(staging)

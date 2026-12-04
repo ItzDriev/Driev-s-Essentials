@@ -828,7 +828,8 @@ local function buildActionBarsTab(parent)
     return panel
 end
 
-UI.RegisterTab({ key = "actionbars", label = "Action Bars", order = 60, build = buildActionBarsTab,
+UI.RegisterTab({ key = "actionbars", label = "Action Bars", order = 60, group = "interface",
+    desc = "Bars, layout, paging and buttons", build = buildActionBarsTab,
     status = function()
         local d = addon.db and addon.db.settings and addon.db.settings.actionBars
         return d and d.enabled or false

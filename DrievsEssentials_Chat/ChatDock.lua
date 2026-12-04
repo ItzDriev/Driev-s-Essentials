@@ -167,11 +167,38 @@ local function undock(cf)
     getData().docked[cf:GetID()] = nil
 end
 
+-- Windows in Blizzard's own tab dock are slaved to its primary window
+-- (FCFDock_AddChatFrame gives them SetAllPoints(primary)), so their position
+-- isn't ours to own. Recording one anyway is what used to strand the combat log's
+-- filter bar: our remembered rect is re-applied as a lone BOTTOMLEFT point, and
+-- Blizzard_CombatLog_AdjustCombatLogHeight then can't find the TOPLEFT it walks
+-- GetPoint() looking for — see the filter bar notes in Chat.lua.
+local function isDockSlaved(cf)
+    if not cf.isDocked then return false end
+    local dock = _G.GENERAL_CHAT_DOCK
+    local primary = (dock and dock.primary) or DEFAULT_CHAT_FRAME or _G.ChatFrame1
+    return cf ~= primary
+end
+
 -- Called wherever a drag ends, regardless of who drove it (a plain native tab
 -- drag, or one of our own Move Mode movers): dock if dropped on a panel,
 -- otherwise remember the free rect ourselves.
 local function finishDrag(cf)
     if not (isReady() and cf and cf.GetCenter) then return end
+
+    if isDockSlaved(cf) then
+        -- Dropped back onto Blizzard's tab dock. Clear anything we were holding
+        -- for it, so a rect captured before it was docked can't be replayed over
+        -- Blizzard's anchoring on the next reapply().
+        local d = getData()
+        d.docked[cf:GetID()] = nil
+        d.rects[cf:GetID()]  = nil
+        if addon.Chat and addon.Chat.updateCombatLogPosition then
+            addon.Chat.updateCombatLogPosition()
+        end
+        return
+    end
+
     local index = panelUnder(cf)
     if index then
         dockTo(cf, index)
@@ -180,6 +207,12 @@ local function finishDrag(cf)
     undock(cf)
     local rect = captureRect(cf)
     if rect then getData().rects[cf:GetID()] = rect end
+
+    -- Undocking the combat log leaves the bar hanging off a window that just
+    -- moved; reapply() isn't on this path, so ask directly.
+    if addon.Chat and addon.Chat.updateCombatLogPosition then
+        addon.Chat.updateCombatLogPosition()
+    end
 end
 
 -- Re-applies docking and remembered free positions for every tracked chat.
@@ -190,20 +223,24 @@ local function reapply()
     local d = getData()
     for id, index in pairs(d.docked) do
         local cf = _G["ChatFrame" .. id]
-        if cf then
-            if not dockTo(cf, index) then
-                -- The panel is gone or was disabled; forget the assignment
-                -- rather than leaving a dangling reference.
-                d.docked[id] = nil
-            end
-        else
+        if not cf or isDockSlaved(cf) then
+            -- Gone, or since re-docked into Blizzard's tab dock: forget the
+            -- assignment rather than leaving a dangling reference (or fighting
+            -- Blizzard for a frame it now owns).
+            d.docked[id] = nil
+        elseif not dockTo(cf, index) then
+            -- The panel is gone or was disabled.
             d.docked[id] = nil
         end
     end
     for id, rect in pairs(d.rects) do
         if not d.docked[id] then
             local cf = _G["ChatFrame" .. id]
-            if cf then applyRect(cf, rect) end
+            if cf and isDockSlaved(cf) then
+                d.rects[id] = nil
+            elseif cf then
+                applyRect(cf, rect)
+            end
         end
     end
 
@@ -368,7 +405,11 @@ if UI then
         -- leaving Blizzard's own Edit Mode system untouched in that case.
         if not (isReady() and addon.Chat and addon.Chat.isEnabled()) then return list end
         eachChatFrame(function(cf, i)
-            if cf:IsShown() then
+            -- Windows in Blizzard's tab dock aren't independently movable
+            -- (FCFDock_AddChatFrame calls SetMovable(false) and anchors them to
+            -- the primary), so a mover for one could only ever record a rect that
+            -- fights Blizzard's anchoring. They move with the primary's mover.
+            if cf:IsShown() and not isDockSlaved(cf) then
                 local m = getOrCreateMover(i)
                 if m then list[#list + 1] = m end
             end

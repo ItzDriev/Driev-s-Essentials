@@ -1,6 +1,6 @@
 ## Interface: 11509
 ## Title: |cfffb2c36Driev's|r |cffffffffEssentials|r - Swing Timer
-## Notes: Mainhand and offhand swing timer bars, with queue coloring for Heroic Strike and Cleave. Requires Driev's Essentials.
+## Notes: Mainhand and offhand swing timer bars, with queue coloring for Heroic Strike and Cleave, plus a hunter Auto Shot bar for timing Multi-Shot. Requires Driev's Essentials.
 ## Version: 1.0.0
 ## Author: Driev
 ## Dependencies: DrievsEssentials
@@ -9,4 +9,5 @@
 # LibStub, CallbackHandler-1.0 and LibSharedMedia-3.0 are provided by the core
 # addon, which is guaranteed loaded first via ## Dependencies above.
 SwingTimer.lua
+RangedTimer.lua
 SwingTimerUI.lua

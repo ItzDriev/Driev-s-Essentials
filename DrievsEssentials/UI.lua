@@ -44,9 +44,9 @@ end
 -- actually wants to change come first.
 UI.paletteOrder = {
     { key = "red",          label = "Accent"            },
-    { key = "panelBG",      label = "Window"            },
-    { key = "panelDark",    label = "Sidebar / top bar" },
-    { key = "panelDeep",    label = "Content area"      },
+    { key = "panelBG",      label = "Window / content"  },
+    { key = "panelDark",    label = "Sidebar / footer"  },
+    { key = "panelDeep",    label = "Insets / tracks"   },
     { key = "textWhite",    label = "Text"              },
     { key = "textGrey",     label = "Text: label"       },
     { key = "textDim",      label = "Text: hint"        },
@@ -384,51 +384,103 @@ local function attachTooltip(widget, title, body)
     widget:HookScript("OnLeave", function() GameTooltip:Hide() end)
 end
 
--- Reusable tab button. OnClick is attached by the caller so the same factory
--- works for top-level and sub-tabs.
-local function createTab(parent, label, width)
+-- ── Tabs ─────────────────────────────────────────────────────────────────────
+-- Tabs are flat: no box while idle, a soft fill under the cursor, and the active
+-- one marked by a thin accent indicator — along the bottom for a horizontal tab,
+-- down the left edge for a sidebar one. Every tab-like control is painted by
+-- styleTab, so a module selecting its own rows calls that rather than tinting a
+-- backdrop by hand, and the look stays one look.
+local CLEAR = { 0, 0, 0, 0 }   -- not a palette entry, so a recolour never repaints it
+
+local function styleTab(tab, active)
+    tab.active = active and true or false
+    if tab.indicator then
+        tab.indicator:SetShown(tab.active)
+        UI.tintBg(tab, tab.active and C.tabIdle or CLEAR)
+        UI.tintBorder(tab, CLEAR)
+    elseif tab.active then
+        -- A hand-built button that never got an indicator keeps the filled look.
+        UI.tintBg(tab, C.tabActive)
+        UI.tintBorder(tab, C.tabActiveBdr)
+    else
+        UI.tintBg(tab, C.tabIdle)
+        UI.tintBorder(tab, C.tabBorder)
+    end
+    if tab.text then UI.tint(tab.text, tab.active and C.textWhite or C.textGrey) end
+end
+
+local function tabOnEnter(self)
+    if self.active then return end
+    UI.tintBg(self, C.tabIdle)
+    if self.text then UI.tint(self.text, C.textWhite) end
+end
+
+local function tabOnLeave(self)
+    if self.active then return end
+    UI.tintBg(self, CLEAR)
+    if self.text then UI.tint(self.text, C.textGrey) end
+end
+
+local function newTabButton(parent)
     local tab = CreateFrame("Button", nil, parent, "BackdropTemplate")
-    tab:SetSize(width or 110, 24)
-    applyBackdrop(tab, 1, C.tabIdle, C.tabBorder)
-
-    local text = tab:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    text:SetPoint("CENTER")
-    text:SetText(label)
-    UI.tint(text, C.textGrey)
-    tab.text = text
-
-    tab:SetScript("OnEnter", function(self)
-        if not self.active then UI.tintBg(self, C.tabHover) end
-    end)
-    tab:SetScript("OnLeave", function(self)
-        if not self.active then UI.tintBg(self, C.tabIdle) end
-    end)
+    applyBackdrop(tab, 1, CLEAR, CLEAR)
+    local ind = tab:CreateTexture(nil, "OVERLAY")
+    ind:SetTexture(WHITE)
+    UI.tintTexture(ind, C.red)
+    ind:Hide()
+    tab.indicator = ind
+    tab:SetScript("OnEnter", tabOnEnter)
+    tab:SetScript("OnLeave", tabOnLeave)
     return tab
 end
 
--- Tall, full-width, left-aligned tab for a vertical sidebar. Caller anchors it
--- and wires OnClick; shares tab.text + backdrop so activateTab() drives its look.
+-- Horizontal tab. OnClick is attached by the caller so the same factory works
+-- for top-level and sub-tabs.
+local function createTab(parent, label, width)
+    local tab = newTabButton(parent)
+    tab:SetSize(width or 110, 24)
+    tab.indicator:SetHeight(2)
+    tab.indicator:SetPoint("BOTTOMLEFT", 0, 0)
+    tab.indicator:SetPoint("BOTTOMRIGHT", 0, 0)
+
+    local text = tab:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    text:SetPoint("CENTER", 0, 1)
+    text:SetText(label)
+    UI.tint(text, C.textGrey)
+    tab.text = text
+    return tab
+end
+
+-- Full-width, left-aligned tab for a vertical list. Caller anchors it and wires
+-- OnClick; styleTab (via activateTab) drives its look.
 local function createSideTab(parent, label, height)
-    local tab = CreateFrame("Button", nil, parent, "BackdropTemplate")
+    local tab = newTabButton(parent)
     tab:SetHeight(height or 28)
-    applyBackdrop(tab, 1, C.tabIdle, C.tabBorder)
+    tab.indicator:SetWidth(2)
+    tab.indicator:SetPoint("TOPLEFT", 0, 0)
+    tab.indicator:SetPoint("BOTTOMLEFT", 0, 0)
 
     local text = tab:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     text:SetPoint("LEFT", 14, 0)
     text:SetText(label)
     UI.tint(text, C.textGrey)
     tab.text = text
-
-    tab:SetScript("OnEnter", function(self)
-        if not self.active then UI.tintBg(self, C.tabHover) end
-    end)
-    tab:SetScript("OnLeave", function(self)
-        if not self.active then UI.tintBg(self, C.tabIdle) end
-    end)
     return tab
 end
 
--- Flat action button: dark backdrop, centred white label, red hover border.
+-- A faint wash over a button while the cursor is on it. The HIGHLIGHT layer
+-- shows and hides itself, so this needs no script and can't fight a module's
+-- own OnEnter/OnLeave.
+local function addHoverWash(btn)
+    local hl = btn:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture(WHITE)
+    hl:SetPoint("TOPLEFT", 1, -1)
+    hl:SetPoint("BOTTOMRIGHT", -1, 1)
+    hl:SetVertexColor(1, 1, 1, 0.06)
+    return hl
+end
+
+-- Flat action button: dark backdrop, centred white label, accent hover border.
 -- `.label` is exposed for buttons that recolour or relabel it.
 local function flatButton(parent, text, w, h, font)
     local btn = CreateFrame("Button", nil, parent, "BackdropTemplate")
@@ -439,21 +491,36 @@ local function flatButton(parent, text, w, h, font)
     label:SetText(text or "")
     UI.tint(label, C.textWhite)
     btn.label = label
+    addHoverWash(btn)
     btn:SetScript("OnEnter", function(self) UI.tintBorder(self, C.red) end)
     btn:SetScript("OnLeave", function(self) UI.tintBorder(self, C.tabBorder) end)
     return btn
 end
 
--- The red "X" in a popup's top-right. `inset` is how far in it sits — the popups
+-- A small boxed "X": accent-framed, filling with the accent under the cursor.
+-- Shared by the settings window and every popup so they close the same way.
+local function boxedClose(parent, size)
+    local btn = CreateFrame("Button", nil, parent, "BackdropTemplate")
+    btn:SetSize(size or 20, size or 20)
+    applyBackdrop(btn, 1, C.panelDark, C.red)
+    local label = btn:CreateFontString(nil, "OVERLAY",
+        (size or 20) >= 24 and "GameFontNormal" or "GameFontNormalSmall")
+    label:SetPoint("CENTER", 1, 0); label:SetText("X"); UI.tint(label, C.red)
+    btn.label = label
+    btn:SetScript("OnEnter", function(self)
+        UI.tintBg(self, C.red); UI.tint(label, C.textWhite)
+    end)
+    btn:SetScript("OnLeave", function(self)
+        UI.tintBg(self, C.panelDark); UI.tint(label, C.red)
+    end)
+    return btn
+end
+
+-- The "X" in a popup's top-right. `inset` is how far in it sits — the popups
 -- use 8, the position editor 6, which is all that differs between them.
 local function closeButton(panel, inset)
-    local btn = CreateFrame("Button", nil, panel)
-    btn:SetSize(18, 18)
+    local btn = boxedClose(panel, 20)
     btn:SetPoint("TOPRIGHT", -(inset or 8), -(inset or 8))
-    local label = btn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    label:SetPoint("CENTER"); label:SetText("X"); UI.tint(label, C.red)
-    btn:SetScript("OnEnter", function() UI.tint(label, C.textWhite) end)
-    btn:SetScript("OnLeave", function() UI.tint(label, C.red) end)
     btn:SetScript("OnClick", function() panel:Hide() end)
     return btn
 end
@@ -549,19 +616,7 @@ local function resolvePanel(panels, key)
 end
 
 local function activateTab(tabs, panels, key)
-    for k, tab in pairs(tabs) do
-        local active = (k == key)
-        tab.active = active
-        if active then
-            UI.tintBg(tab, C.tabActive)
-            UI.tintBorder(tab, C.tabActiveBdr)
-            UI.tint(tab.text, C.textWhite)
-        else
-            UI.tintBg(tab, C.tabIdle)
-            UI.tintBorder(tab, C.tabBorder)
-            UI.tint(tab.text, C.textGrey)
-        end
-    end
+    for k, tab in pairs(tabs) do styleTab(tab, k == key) end
     -- Resolve before the loop: hiding the others must not force them to build.
     local target = resolvePanel(panels, key)
     for k, panel in pairs(panels) do
@@ -573,6 +628,7 @@ end
 local function selectTab(frame, key)
     frame.activeTab = key
     activateTab(frame.tabs, frame.panels, key)
+    if frame.SetHeading then frame:SetHeading(key) end
 end
 
 local function selectSubTab(parent, key)
@@ -598,27 +654,37 @@ local function makeSubTabPanel(parent, opts)
     panel:SetAllPoints()
     if opts.hidden then panel:Hide() end
 
+    -- An underlined tab strip on a hairline, over an open content area: the page
+    -- reads as one surface rather than a box inside a box.
+    local barH = opts.barHeight or 26
     local subBar = CreateFrame("Frame", nil, panel, "BackdropTemplate")
-    subBar:SetHeight(opts.barHeight or 26)
-    subBar:SetPoint("TOPLEFT", 4, -4)
-    subBar:SetPoint("TOPRIGHT", -4, -4)
-    applyBackdrop(subBar, 1, C.panelDark)
+    subBar:SetHeight(barH)
+    subBar:SetPoint("TOPLEFT", 12, -2)
+    subBar:SetPoint("TOPRIGHT", -12, -2)
+    applyBackdrop(subBar, 1, CLEAR)
+
+    local rule = subBar:CreateTexture(nil, "BORDER")
+    rule:SetTexture(WHITE)
+    rule:SetHeight(1)
+    rule:SetPoint("BOTTOMLEFT", 0, 0)
+    rule:SetPoint("BOTTOMRIGHT", 0, 0)
+    UI.tintTexture(rule, C.tabBorder)
 
     local subContent = CreateFrame("Frame", nil, panel, "BackdropTemplate")
-    subContent:SetPoint("TOPLEFT", subBar, "BOTTOMLEFT", 0, -2)
-    subContent:SetPoint("BOTTOMRIGHT", -4, 4)
-    applyBackdrop(subContent, 1, C.panelDeep)
+    subContent:SetPoint("TOPLEFT", subBar, "BOTTOMLEFT", -10, -4)
+    subContent:SetPoint("BOTTOMRIGHT", -2, 2)
+    applyBackdrop(subContent, 1, CLEAR)
 
     panel.subTabs, panel.subPanels = {}, {}
 
     local previous
     local function addSubTab(key, label, width, builder)
         local tab = createTab(subBar, label, width)
-        tab:SetHeight(22)
+        tab:SetHeight(barH - 1)
         if previous then
-            tab:SetPoint("LEFT", previous, "RIGHT", 4, 0)
+            tab:SetPoint("BOTTOMLEFT", previous, "BOTTOMRIGHT", 2, 0)
         else
-            tab:SetPoint("LEFT", 4, 0)
+            tab:SetPoint("BOTTOMLEFT", 0, 0)
         end
         tab:SetScript("OnClick", function() selectSubTab(panel, key) end)
         panel.subTabs[key]   = tab
@@ -766,6 +832,79 @@ local function fitInnerHeight(inner, scroll)
     inner:SetHeight(math.max(contentH, visibleH))
 end
 
+-- ── Section rules ────────────────────────────────────────────────────────────
+-- Each section heading (the accent GameFontNormalLarge line every panel opens a
+-- group with) gets a hairline running from its text to the right edge, so a page
+-- reads as titled groups. Done here, once per heading, rather than at the ~70
+-- places a heading is made, so every module picks it up unchanged.
+--
+-- A heading gets no rule when it isn't free-standing: something anchored to its
+-- right (a button or dropdown sitting beside it), or a fixed width whose right
+-- edge isn't where the text ends.
+local function isSectionHeading(region)
+    return region.GetObjectType and region:GetObjectType() == "FontString"
+        and region.deTintText == C.red
+        and region:GetFontObject() == GameFontNormalLarge
+end
+
+local function anchoredToRightOf(obj, target)
+    for i = 1, (obj.GetNumPoints and obj:GetNumPoints() or 0) do
+        local _, rel, relPoint = obj:GetPoint(i)
+        if rel == target and relPoint and relPoint:find("RIGHT") then return true end
+    end
+    return false
+end
+
+local function hasRightNeighbour(heading)
+    local host = heading:GetParent()
+    for _, child in ipairs({ host:GetChildren() }) do
+        if anchoredToRightOf(child, heading) then return true end
+    end
+    for _, region in ipairs({ host:GetRegions() }) do
+        if region ~= heading and anchoredToRightOf(region, heading) then return true end
+    end
+    return false
+end
+
+local function addSectionRule(heading)
+    heading.deRuled = true
+    if hasRightNeighbour(heading) then return end
+    local w, sw = heading:GetWidth() or 0, heading:GetStringWidth() or 0
+    if w > sw + 4 then return end
+
+    local host = heading:GetParent()
+    local rule = host:CreateTexture(nil, "BORDER")
+    rule:SetTexture(WHITE)
+    rule:SetHeight(1)
+    rule:SetPoint("LEFT", heading, "RIGHT", 10, -1)
+    rule:SetPoint("RIGHT", host, "RIGHT", -16, 0)
+    UI.tintTexture(rule, C.tabBorder)
+
+    -- Follows its heading: hidden with it, and absent while it has no text.
+    local function sync()
+        local t = heading:GetText()
+        rule:SetShown(heading:IsShown() and t ~= nil and t ~= "")
+    end
+    hooksecurefunc(heading, "Show", sync)
+    hooksecurefunc(heading, "Hide", sync)
+    hooksecurefunc(heading, "SetShown", sync)
+    hooksecurefunc(heading, "SetText", sync)
+    sync()
+end
+
+-- Headings sit on the scroll child, or one frame down in a column of it.
+local function decorateHeadings(inner)
+    local function scan(frame)
+        for _, region in ipairs({ frame:GetRegions() }) do
+            if not region.deRuled and isSectionHeading(region) then addSectionRule(region) end
+        end
+    end
+    scan(inner)
+    for _, child in ipairs({ inner:GetChildren() }) do
+        if child:GetObjectType() ~= "ScrollFrame" then scan(child) end
+    end
+end
+
 -- Wraps a tab's content in a scrollable area. Returns (shell, inner): `shell`
 -- behaves exactly like the old flat panel (anchor it, SetShown it, hang an
 -- OnShow off it), and `inner` is what the widgets are created on.
@@ -807,6 +946,17 @@ local function makeScrollPanel(parent, innerHeight)
         C_Timer.After(0, refreshScroll)
     end)
 
+    -- Headings are decorated one frame after showing, once layout has settled, so
+    -- a heading's measured width is its real one. Re-run on every show (it skips
+    -- what it has done) to catch headings a panel adds as it rebuilds. This hangs
+    -- off a private child rather than `shell`, because many callers SetScript
+    -- their own OnShow on the shell and would wipe a hook placed there.
+    local watcher = CreateFrame("Frame", nil, shell)
+    watcher:SetSize(1, 1)
+    watcher:SetScript("OnShow", function()
+        C_Timer.After(0, function() decorateHeadings(inner) end)
+    end)
+
     -- Third return value lets a caller re-fit the scroll child after adding
     -- or removing rows while the panel is already shown (rebuilding a list
     -- doesn't fire OnShow/OnSizeChanged on its own).
@@ -840,14 +990,25 @@ local function createCheckbox(parent, label, width, desc)
     row.box, row.fill, row.text = box, fill, text
     row.checked = false
 
+    -- A ticked box is framed in the accent as well as filled, so on/off reads at
+    -- a glance down a column of them.
+    local function paintBorder()
+        UI.tintBorder(box, (row.checked or row.hovered) and C.red or C.checkBorder)
+    end
+
     function row:SetChecked(v)
         self.checked = v and true or false
         if self.checked then fill:Show() else fill:Hide() end
+        paintBorder()
     end
     function row:GetChecked() return self.checked end
 
-    row:SetScript("OnEnter", function() UI.tintBorder(box, C.red) end)
-    row:SetScript("OnLeave", function() UI.tintBorder(box, C.checkBorder) end)
+    row:SetScript("OnEnter", function(self)
+        self.hovered = true; paintBorder()
+    end)
+    row:SetScript("OnLeave", function(self)
+        self.hovered = false; paintBorder()
+    end)
     row:SetScript("OnClick", function(self)
         self:SetChecked(not self.checked)
         if self.OnChange then self:OnChange(self.checked) end
@@ -1020,8 +1181,39 @@ local function buildRaidSettingsPanel(parent)
         if addon.Raid then addon.Raid.refresh() end
     end
 
+    local interactRaidCheck = createCheckbox(panel, "Disable Interact Key in Raid", 260,
+        "Turns off the interact key while in a raid, and restores whatever it was set to on leaving.")
+    interactRaidCheck:SetPoint("TOPLEFT", bubblesCheck, "BOTTOMLEFT", 0, -18)
+    interactRaidCheck.OnChange = function(_, checked)
+        raidData().disableInteractKey = checked
+        if addon.Raid then addon.Raid.refresh() end
+    end
+
+    local exceptLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    exceptLabel:SetPoint("TOPLEFT", interactRaidCheck, "BOTTOMLEFT", 0, -22)
+    exceptLabel:SetText("Exceptions")
+    UI.tint(exceptLabel, C.textDim)
+
+    -- Both gate the whole raid block above.
+    local skipLeaderCheck = createCheckbox(panel, "Don't Apply as Raid Leader", 260,
+        "Leaves every raid setting above off while you're leading the raid.")
+    skipLeaderCheck:SetPoint("TOPLEFT", exceptLabel, "BOTTOMLEFT", 0, -6)
+    skipLeaderCheck.OnChange = function(_, checked)
+        raidData().skipIfLeader = checked
+        if addon.Raid then addon.Raid.refresh() end
+    end
+
+    local skipAssistCheck = createCheckbox(panel, "Don't Apply as Assistant", 260,
+        "Leaves every raid setting above off while you hold raid assist. "
+        .. "Assist and raid leader are separate ranks, so tick both to cover either.")
+    skipAssistCheck:SetPoint("TOPLEFT", skipLeaderCheck, "BOTTOMLEFT", 0, -18)
+    skipAssistCheck.OnChange = function(_, checked)
+        raidData().skipIfAssist = checked
+        if addon.Raid then addon.Raid.refresh() end
+    end
+
     local debugLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    debugLabel:SetPoint("TOPLEFT", bubblesCheck, "BOTTOMLEFT", 0, -22)
+    debugLabel:SetPoint("TOPLEFT", skipAssistCheck, "BOTTOMLEFT", 0, -22)
     debugLabel:SetText("Debug")
     UI.tint(debugLabel, C.textDim)
 
@@ -1038,6 +1230,9 @@ local function buildRaidSettingsPanel(parent)
         enableCheck:SetChecked(d.enabled or false)
         namesCheck:SetChecked(d.disableNames or false)
         bubblesCheck:SetChecked(d.disableChatBubbles or false)
+        interactRaidCheck:SetChecked(d.disableInteractKey or false)
+        skipLeaderCheck:SetChecked(d.skipIfLeader or false)
+        skipAssistCheck:SetChecked(d.skipIfAssist or false)
         debugCheck:SetChecked(d.debug or false)
     end
     shell:SetScript("OnShow", refreshPanel)
@@ -1140,19 +1335,6 @@ local function buildRaidFramesPanel(parent)
     shell:SetScript("OnShow", refreshPanel)
 
     return shell
-end
-
--- Wraps the Raid settings and Raid Frames panels under one top-level "Raid" tab
--- with its own sub-tab bar (General / Raid Frames), mirroring the Particles and
--- Trinkets tabs' sub-tab layout.
-local function buildRaidTabPanel(parent)
-    local panel, _, _, addSubTab = makeSubTabPanel(parent, { hidden = true })
-
-    addSubTab("general",    "General",     80,  buildRaidSettingsPanel)
-    addSubTab("raidframes", "Raid Frames", 110, buildRaidFramesPanel)
-
-    selectSubTab(panel, "general")
-    return panel
 end
 
 -- ── Media previews for createScrollDropdown ─────────────────────────────────
@@ -1482,6 +1664,311 @@ local function createScrollDropdown(parent, width, getItems, onChange, opts)
     end
 
     return btn
+end
+
+-- ── Blizzard's Edit Mode layout ──────────────────────────────────────────────
+-- EditMode.lua does the work; this is the picker. The layout list is read live
+-- rather than captured, because it arrives from the server after login and the
+-- user can add to it from Blizzard's own window at any time.
+local function buildEditModePanel(parent)
+    local shell, panel = makeScrollPanel(parent)
+
+    local header = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    header:SetPoint("TOPLEFT", 14, -14)
+    header:SetText("Edit Mode Layout")
+    UI.tint(header, C.red)
+
+    local desc = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    desc:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -4)
+    desc:SetWidth(560); desc:SetJustifyH("LEFT")
+    desc:SetText("Blizzard's preset layout can't be edited and a custom one can't be made the default, "
+        .. "so every new character starts on the preset until you switch by hand. Pick your layout here "
+        .. "and it's selected for you on login. Account-wide — it isn't part of a profile.")
+    UI.tint(desc, C.textGrey)
+
+    local EM = addon.EditMode
+
+    local enableCB = createCheckbox(panel, "Select Layout on Login", 280,
+        "Switches to the layout below once per session, on login. Switching layouts yourself "
+        .. "afterwards sticks — this won't put it back until the next login.")
+    enableCB:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", 0, -14)
+    enableCB.OnChange = function(_, checked)
+        local d = EM and EM.getData()
+        if d then d.enabled = checked end
+    end
+
+    local pickLbl = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    pickLbl:SetPoint("TOPLEFT", enableCB, "BOTTOMLEFT", 0, -16)
+    pickLbl:SetText("Layout:")
+    UI.tint(pickLbl, C.textGrey)
+
+    -- Fixed height on both of these: they're empty most of the time, and letting
+    -- them collapse would shuffle the whole class table below every time a status
+    -- message appears.
+    local status = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    status:SetSize(560, 14); status:SetJustifyH("LEFT")
+    UI.tint(status, C.textDim)
+
+    -- Forward-declared: every control below writes through it, but it can't be
+    -- defined until activeLbl and refreshActive exist further down.
+    local editAndApply
+
+    local layoutDD = createScrollDropdown(panel, 200,
+        function() return EM and EM.getLayoutNames() or {} end,
+        function(name)
+            editAndApply(function(d) d.layout = name end)
+        end,
+        { tipTitle = "Edit Mode Layout",
+          tipBody  = "Your saved Edit Mode layouts, as Blizzard's own window lists them. "
+                  .. "Stored by name, so reordering your layouts can't point this at the wrong one. "
+                  .. "Picking one switches to it immediately." })
+    layoutDD:SetPoint("LEFT", pickLbl, "RIGHT", 8, 0)
+
+    local applyBtn = flatButton(panel, "Apply Now", 100, 22)
+    applyBtn:SetPoint("LEFT", layoutDD, "RIGHT", 14, 0)
+
+    status:SetPoint("TOPLEFT", pickLbl, "BOTTOMLEFT", 0, -14)
+
+    local activeLbl = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    activeLbl:SetPoint("TOPLEFT", status, "BOTTOMLEFT", 0, -8)
+    activeLbl:SetSize(560, 14); activeLbl:SetJustifyH("LEFT")
+    UI.tint(activeLbl, C.textDim)
+
+    local function refreshActive()
+        local active = EM and EM.getActiveLayoutName()
+        activeLbl:SetText(active and ("Currently active: |cffffffff" .. active .. "|r") or "")
+    end
+
+    -- Every layout control on this panel is a live switch: pick one and you're on
+    -- it, rather than finding out next login. `write` makes the settings change,
+    -- and the switch is pushed to Blizzard only when it changed what THIS
+    -- character resolves to — editing another class's row, or the general pick
+    -- while your own class overrides it, must not yank the layout out from under
+    -- you. Forced, because operating the control IS the intent, the same way the
+    -- Apply Now button is; the master tick only governs what happens at login.
+    editAndApply = function(write)
+        local d = EM and EM.getData()
+        if not d then return end
+        local before = EM.resolveLayout()
+        write(d)
+        local after = EM.resolveLayout()
+
+        if after == before then
+            status:SetText("")
+            refreshActive()
+            return
+        end
+
+        local ok, reason, detail = EM.apply(true)
+        -- "already" means the client was on it anyway — nothing happened worth
+        -- reporting, and a status line there reads like an error.
+        status:SetText(reason == "already" and "" or EM.reasonText(reason, detail))
+        UI.tint(status, ok and C.textGrey or C.red)
+        refreshActive()
+    end
+
+    -- ── Per-class overrides ──────────────────────────────────────────────────
+    -- One row per class: name, a tick that turns the override on, and the layout
+    -- it picks. The layout list behind every row is the same live read as the
+    -- general dropdown's, so a layout saved mid-session shows up in all of them.
+    local classHeader = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    classHeader:SetPoint("TOPLEFT", activeLbl, "BOTTOMLEFT", 0, -24)
+    classHeader:SetText("Per-Class Overrides")
+    UI.tint(classHeader, C.textDim)
+
+    local classDesc = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    classDesc:SetPoint("TOPLEFT", classHeader, "BOTTOMLEFT", 0, -4)
+    classDesc:SetWidth(560); classDesc:SetJustifyH("LEFT")
+    classDesc:SetText("Tick a class to give it a layout of its own — on those characters it wins over the pick above.")
+    UI.tint(classDesc, C.textGrey)
+
+    -- Shared column origins, so the header lines up with every row below it.
+    -- COL_DD clears the width of the word "Override", not just of the 14px tick
+    -- box under it — at 128 the two headers ran into each other.
+    local COL_CHECK, COL_DD, ROW_W = 100, 172, 360
+
+    local colHead = CreateFrame("Frame", nil, panel)
+    colHead:SetSize(ROW_W, 14)
+    colHead:SetPoint("TOPLEFT", classDesc, "BOTTOMLEFT", 0, -12)
+    for _, col in ipairs({ { "Class", 0 }, { "Override", COL_CHECK }, { "Layout", COL_DD } }) do
+        local fs = colHead:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        fs:SetPoint("LEFT", colHead, "LEFT", col[2], 0)
+        fs:SetText(col[1])
+        UI.tint(fs, C.textDim)
+    end
+
+    -- An unticked row's dropdown is still editable (pick first, tick second) but
+    -- dimmed, so the ticked rows are what the eye lands on.
+    local function paintRow(row)
+        row.dd:SetAlpha(row.cb:GetChecked() and 1 or 0.45)
+    end
+
+    local classRows, prevRow = {}, nil
+    for _, class in ipairs(addon.CLASSES or {}) do
+        local token = class.token
+
+        local row = CreateFrame("Frame", nil, panel)
+        row:SetSize(ROW_W, 24)
+        if prevRow then
+            row:SetPoint("TOPLEFT", prevRow.frame, "BOTTOMLEFT", 0, -4)
+        else
+            row:SetPoint("TOPLEFT", colHead, "BOTTOMLEFT", 0, -6)
+        end
+
+        local name = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        name:SetPoint("LEFT", row, "LEFT", 0, 0)
+        name:SetText(class.label)
+        local cc = RAID_CLASS_COLORS and RAID_CLASS_COLORS[token]
+        if cc then name:SetTextColor(cc.r, cc.g, cc.b) else UI.tint(name, C.textWhite) end
+
+        -- No label on the tick — the class name is the row's label, and a second
+        -- copy of it would overflow into the dropdown's column.
+        local cb = createCheckbox(row, "", 18,
+            ("Use a layout of its own on %s characters, instead of the one picked above.")
+                :format(class.label))
+        cb:SetPoint("LEFT", row, "LEFT", COL_CHECK, 0)
+
+        local dd = createScrollDropdown(row, 180,
+            function() return EM and EM.getLayoutNames() or {} end,
+            function(layoutName)
+                editAndApply(function()
+                    local cd = EM.getClassData(token)
+                    if cd then cd.layout = layoutName end
+                end)
+            end,
+            { tipTitle = class.label .. " layout",
+              tipBody  = "Only used while the Override tick on this row is on. "
+                      .. "Picking one switches to it immediately if you're on this class." })
+        dd:SetPoint("LEFT", row, "LEFT", COL_DD, 0)
+
+        local entry = { token = token, frame = row, cb = cb, dd = dd }
+        -- Ticking your own class's row switches to its layout; unticking falls
+        -- back to the general pick. editAndApply works out which (if either)
+        -- actually changed for this character.
+        cb.OnChange = function(_, checked)
+            editAndApply(function()
+                local cd = EM.getClassData(token)
+                if cd then cd.enabled = checked end
+            end)
+            paintRow(entry)
+        end
+
+        classRows[#classRows + 1] = entry
+        prevRow = entry
+    end
+
+    applyBtn:SetScript("OnClick", function()
+        if not EM then return end
+        local ok, reason, detail = EM.apply(true)
+        status:SetText(EM.reasonText(reason, detail))
+        UI.tint(status, ok and C.textGrey or C.red)
+        refreshActive()
+    end)
+
+    local function refreshPanel()
+        if not EM then return end
+        local d = EM.getData()
+        if not d then return end
+        enableCB:SetChecked(d.enabled or false)
+        layoutDD:setValue(d.layout)
+        for _, r in ipairs(classRows) do
+            local cd = EM.getClassData(r.token) or {}
+            r.cb:SetChecked(cd.enabled or false)
+            r.dd:setValue(cd.layout)
+            paintRow(r)
+        end
+        refreshActive()
+        -- Whatever the last Apply Now said is stale by the next time the panel
+        -- opens, so clear before deciding what (if anything) still applies.
+        status:SetText("")
+        -- A build with no Edit Mode gets the reason in the status line rather
+        -- than a dropdown that opens onto nothing.
+        if not EM.isSupported() then
+            status:SetText(EM.reasonText("unsupported"))
+            UI.tint(status, C.red)
+        elseif #EM.getLayoutNames() == 0 then
+            status:SetText(EM.reasonText("notready"))
+            UI.tint(status, C.textDim)
+        end
+    end
+    shell:SetScript("OnShow", refreshPanel)
+
+    return shell
+end
+
+-- Extras > General: small standalone toggles that don't warrant a sub-tab of
+-- their own.
+local function buildExtrasGeneralPanel(parent)
+    local shell, panel = makeScrollPanel(parent)
+
+    local header = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    header:SetPoint("TOPLEFT", 14, -14)
+    header:SetText("General")
+    UI.tint(header, C.red)
+
+    local errorsCheck = createCheckbox(panel, "Hide Error Text", 260,
+        { "Never shows the red error text in the middle of the screen (\"Not enough rage\", "
+            .. "\"Spell is not ready yet\", ...) — the same as /run UIErrorsFrame:Hide(), "
+            .. "but kept hidden through relogs and anything that tries to show it again.",
+          "The yellow quest-progress text uses the same frame, so it is hidden too." })
+    errorsCheck:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -14)
+    errorsCheck.OnChange = function(_, checked)
+        addon.db.settings.hideErrorFrame = checked
+        if addon.HideErrors then addon.HideErrors.apply() end
+        UI.RefreshTabDots()
+    end
+
+    -- Stored with the raid block, which is where Raid.lua's one interact-key
+    -- override reads all three rules from (the raid one stays on the Raid tab).
+    local interactLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    interactLabel:SetPoint("TOPLEFT", errorsCheck, "BOTTOMLEFT", 0, -22)
+    interactLabel:SetText("Interact Key")
+    UI.tint(interactLabel, C.textDim)
+
+    local felwoodCheck = createCheckbox(panel, "Enable Interact Key in Felwood", 260,
+        "Turns on the interact key while in Felwood, and restores whatever it was set to on leaving the zone.")
+    felwoodCheck:SetPoint("TOPLEFT", interactLabel, "BOTTOMLEFT", 0, -6)
+    felwoodCheck.OnChange = function(_, checked)
+        raidData().enableInteractInFelwood = checked
+        if addon.Raid then addon.Raid.refresh() end
+    end
+
+    local elsewhereCheck = createCheckbox(panel, "Disable Interact Key Outside Felwood", 260,
+        { "Turns off the interact key everywhere except Felwood. Unticking it restores whatever it was set to before.",
+          "Inside Felwood the key is left as you have it, unless the Felwood option above is ticked." })
+    elsewhereCheck:SetPoint("TOPLEFT", felwoodCheck, "BOTTOMLEFT", 0, -18)
+    elsewhereCheck.OnChange = function(_, checked)
+        raidData().disableInteractElsewhere = checked
+        if addon.Raid then addon.Raid.refresh() end
+    end
+
+    shell:SetScript("OnShow", function()
+        local d = raidData()
+        errorsCheck:SetChecked(addon.db.settings.hideErrorFrame)
+        felwoodCheck:SetChecked(d.enableInteractInFelwood or false)
+        elsewhereCheck:SetChecked(d.disableInteractElsewhere or false)
+    end)
+
+    return shell
+end
+
+-- Wraps the raid panels and the Edit Mode layout picker under one top-level
+-- "Extras" tab with its own sub-tab bar, mirroring the Particles and Trinkets
+-- tabs' sub-tab layout.
+local function buildExtrasTabPanel(parent)
+    local panel, _, _, addSubTab = makeSubTabPanel(parent, { hidden = true })
+
+    addSubTab("general",    "General",     80,  buildExtrasGeneralPanel)
+    addSubTab("raid",       "Raid",        80,  buildRaidSettingsPanel)
+    addSubTab("raidframes", "Raid Frames", 110, buildRaidFramesPanel)
+    addSubTab("editmode",   "Edit Mode",   100, buildEditModePanel)
+    -- Built by TicksUI.lua, which loads after this file.
+    addSubTab("ticks",      "Ticks",       70,  function(content)
+        return UI.buildTicksPanel(content)
+    end)
+
+    selectSubTab(panel, "general")
+    return panel
 end
 
 -- ── The font block ───────────────────────────────────────────────────────────
@@ -2124,12 +2611,13 @@ local function buildSizeStepper(parent, opts)
     local mn, mx, step = opts.min, opts.max, opts.step or 10
     local function cur() return (opts.get and opts.get()) or mn end
 
+    local labelW = opts.labelWidth or 12
     local row = CreateFrame("Frame", nil, parent)
-    row:SetSize(130, 22)
+    row:SetSize(118 + labelW, 22)
 
     local label = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     label:SetPoint("LEFT", 0, 0)
-    label:SetWidth(12); label:SetJustifyH("LEFT")
+    label:SetWidth(labelW); label:SetJustifyH("LEFT")
     label:SetText(opts.label)
     UI.tint(label, C.textWhite)
 
@@ -2490,18 +2978,36 @@ local function getColorsPopup()
     return panel
 end
 
-local SIDEBAR_W = 150
+-- ── Settings window ─────────────────────────────────────────────────────────
+-- Sidebar (brand, grouped nav) down the left; on the right a header naming the
+-- open page, the page itself, and a footer with Reload UI / Close.
+local SIDEBAR_W = 172
+local HEADER_H  = 54
+local FOOTER_H  = 42
 local MIN_WIN_W, MIN_WIN_H = 760, 420
 local MAX_WIN_W, MAX_WIN_H = 1800, 1200
 
+-- A palette-tinted 1px line; the caller sizes and anchors it.
+local function hairline(parent, color, layer)
+    local t = parent:CreateTexture(nil, layer or "BORDER")
+    t:SetTexture(WHITE)
+    UI.tintTexture(t, color or C.tabBorder)
+    return t
+end
+
+-- Grabbing any bare strip of the window's chrome moves the window.
+local function dragsWindow(region, f)
+    region:EnableMouse(true)
+    region:SetScript("OnMouseDown", function() f:StartMoving() end)
+    region:SetScript("OnMouseUp",   function() f:StopMovingOrSizing() end)
+end
+
 local function createMainFrame()
     local f = CreateFrame("Frame", "DrievSettingsFrame", UIParent, "BackdropTemplate")
-    -- Wider than before to make room for the nav sidebar while keeping the content
-    -- area roughly the width the panels were designed against. Used until the resize
-    -- grip persists something else.
+    -- Used until the resize grip (or the Appearance page) persists something else.
     local savedW = addon.db and addon.db.settings and addon.db.settings.settingsWinW
     local savedH = addon.db and addon.db.settings and addon.db.settings.settingsWinH
-    f:SetSize(savedW or 1000, savedH or 560)
+    f:SetSize(savedW or 1020, savedH or 600)
     f:SetPoint("CENTER")
     f:SetFrameStrata("HIGH")
     f:SetToplevel(true)
@@ -2525,115 +3031,149 @@ local function createMainFrame()
     applyBackdrop(f, 2, C.panelBG, C.red)
     f:Hide()
 
-    -- Full-height left sidebar: brand header at the top, vertical nav below.
-    -- Draggable (grabbing anywhere not on a nav button moves the window).
+    -- ── Sidebar: brand block over the grouped nav ──────────────────────────
+    -- Offset 1 plus its own 1px inset puts its fill right inside the 2px border.
     local sidebar = CreateFrame("Frame", nil, f, "BackdropTemplate")
-    -- +2 so the sidebar covers what was a 2px gutter down its right edge, rather
-    -- than the window backdrop showing through as a slit.
-    sidebar:SetWidth(SIDEBAR_W + 2)
-    sidebar:SetPoint("TOPLEFT", 2, -2)
-    sidebar:SetPoint("BOTTOMLEFT", 2, 2)
+    sidebar:SetWidth(SIDEBAR_W)
+    sidebar:SetPoint("TOPLEFT", 1, -1)
+    sidebar:SetPoint("BOTTOMLEFT", 1, 1)
     applyBackdrop(sidebar, 1, C.panelDark)
-    sidebar:EnableMouse(true)
-    sidebar:RegisterForDrag("LeftButton")
-    sidebar:SetScript("OnMouseDown", function() f:StartMoving() end)
-    sidebar:SetScript("OnMouseUp",   function() f:StopMovingOrSizing() end)
+    dragsWindow(sidebar, f)
 
-    -- Centred rather than left-aligned: anchoring by TOP centres each string on its
-    -- own width, so the version line sits under the middle of the title rather than
-    -- under its first letter.
-    local title = sidebar:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    title:SetPoint("TOP", sidebar, "TOP", 0, -12)
-    title:SetText("|cfffb2c36Driev's|r |cffffffffEssentials|r")
+    local sideEdge = hairline(sidebar)
+    sideEdge:SetWidth(1)
+    sideEdge:SetPoint("TOPRIGHT", 0, -1)
+    sideEdge:SetPoint("BOTTOMRIGHT", 0, 1)
+
+    local badge = CreateFrame("Frame", nil, sidebar, "BackdropTemplate")
+    badge:SetSize(32, 32)
+    badge:SetPoint("TOPLEFT", 14, -14)
+    applyBackdrop(badge, 1, C.red, C.tabActiveBdr)
+    local mono = badge:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    mono:SetPoint("CENTER", 1, 0)
+    mono:SetText("DE")
+    UI.tint(mono, C.textWhite)
+
+    local brandTop = sidebar:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    brandTop:SetPoint("TOPLEFT", badge, "TOPRIGHT", 9, -1)
+    brandTop:SetText("Driev's")
+    UI.tint(brandTop, C.red)
 
     local version = sidebar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    version:SetPoint("TOP", title, "BOTTOM", 0, -3)
-    version:SetText("|cffaaaaaav" .. addon.version .. "|r")
+    version:SetPoint("BOTTOMLEFT", brandTop, "BOTTOMRIGHT", 6, 1)
+    version:SetText("v" .. addon.version)
+    UI.tint(version, C.textDim)
 
-    -- Top bar spanning only the content area (right of the sidebar). Holds the
-    -- Edit Mode + close buttons; also draggable.
-    local topBar = CreateFrame("Frame", nil, f, "BackdropTemplate")
-    -- 40 rather than 34: the extra height lets the content box sit 2px below the top
-    -- bar while still lining each panel's tab bar up with the first nav button.
-    topBar:SetHeight(40)
-    topBar:SetPoint("TOPLEFT", sidebar, "TOPRIGHT", 0, 0)
-    topBar:SetPoint("TOPRIGHT", -2, -2)
-    applyBackdrop(topBar, 1, C.panelDark)
-    topBar:EnableMouse(true)
-    topBar:RegisterForDrag("LeftButton")
-    topBar:SetScript("OnMouseDown", function() f:StartMoving() end)
-    topBar:SetScript("OnMouseUp",   function() f:StopMovingOrSizing() end)
+    local brandBottom = sidebar:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    brandBottom:SetPoint("TOPLEFT", brandTop, "BOTTOMLEFT", 0, -2)
+    brandBottom:SetText("Essentials")
+    UI.tint(brandBottom, C.textWhite)
 
-    local close = CreateFrame("Button", nil, topBar)
-    close:SetSize(26, 26)
-    close:SetPoint("RIGHT", -6, 0)
-    local closeLabel = close:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    closeLabel:SetPoint("CENTER")
-    closeLabel:SetText("X")
-    UI.tint(closeLabel, C.red)
-    close:SetScript("OnEnter", function() UI.tint(closeLabel, C.textWhite) end)
-    close:SetScript("OnLeave", function() UI.tint(closeLabel, C.red) end)
+    local brandRule = hairline(sidebar)
+    brandRule:SetHeight(1)
+    brandRule:SetPoint("TOPLEFT", 14, -60)
+    brandRule:SetPoint("TOPRIGHT", -14, -60)
+    local brandMark = hairline(sidebar, C.red, "ARTWORK")
+    brandMark:SetSize(5, 5)
+    brandMark:SetPoint("CENTER", brandRule, "CENTER")
+    if brandMark.SetRotation then brandMark:SetRotation(math.pi / 4) end
+
+    -- The nav scrolls on the wheel when a short window can't fit every entry; the
+    -- buttons are laid onto `nav` by UI.GetFrame.
+    local navScroll = CreateFrame("ScrollFrame", nil, sidebar)
+    navScroll:SetPoint("TOPLEFT", 0, -68)
+    navScroll:SetPoint("BOTTOMRIGHT", -1, 8)
+    local nav = CreateFrame("Frame", nil, navScroll)
+    nav:SetSize(SIDEBAR_W - 1, 1)
+    navScroll:SetScrollChild(nav)
+    navScroll:EnableMouseWheel(true)
+    navScroll:SetScript("OnMouseWheel", function(self, delta)
+        local maxScroll = math.max(0, nav:GetHeight() - self:GetHeight())
+        self:SetVerticalScroll(math.max(0, math.min(self:GetVerticalScroll() - delta * 30, maxScroll)))
+    end)
+
+    -- ── Footer: hint, Reload UI, Close ─────────────────────────────────────
+    local footer = CreateFrame("Frame", nil, f, "BackdropTemplate")
+    footer:SetHeight(FOOTER_H)
+    footer:SetPoint("BOTTOMLEFT", sidebar, "BOTTOMRIGHT", 0, 0)
+    footer:SetPoint("BOTTOMRIGHT", -1, 1)
+    applyBackdrop(footer, 1, C.panelDark)
+    dragsWindow(footer, f)
+
+    local footRule = hairline(footer)
+    footRule:SetHeight(1)
+    footRule:SetPoint("TOPLEFT", 0, 0)
+    footRule:SetPoint("TOPRIGHT", -1, 0)
+
+    local hint = footer:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    hint:SetPoint("LEFT", 20, 0)
+    hint:SetText("Type |cffffffff/driev|r to open this window")
+    UI.tint(hint, C.textDim)
+
+    -- Kept clear of the resize grip in the corner.
+    local closeBtn = flatButton(footer, "Close", 84, 24)
+    closeBtn:SetPoint("RIGHT", -24, 0)
+    closeBtn:SetScript("OnClick", function() f:Hide() end)
+
+    local reloadBtn = flatButton(footer, "Reload UI", 96, 24)
+    reloadBtn:SetPoint("RIGHT", closeBtn, "LEFT", -8, 0)
+    reloadBtn:SetScript("OnClick", function() ReloadUI() end)
+
+    -- ── Header: page title + subtitle, Edit Mode, close ─────────────────────
+    local header = CreateFrame("Frame", nil, f)
+    header:SetHeight(HEADER_H)
+    header:SetPoint("TOPLEFT", sidebar, "TOPRIGHT", 0, 0)
+    header:SetPoint("TOPRIGHT", -2, -1)
+    dragsWindow(header, f)
+
+    local close = boxedClose(header, 24)
+    close:SetPoint("TOPRIGHT", -12, -14)
     close:SetScript("OnClick", function() f:Hide() end)
 
-    local moveUIBtn = flatButton(topBar, "Edit Mode", 90, 22)
-    moveUIBtn:SetPoint("RIGHT", close, "LEFT", -6, 0)
+    local moveUIBtn = flatButton(header, "Edit Mode", 90, 24)
+    moveUIBtn:SetPoint("RIGHT", close, "LEFT", -8, 0)
     moveUIBtn:SetScript("OnClick", function() UI.EnterMoveMode() end)
 
-    local scaleSlider = buildEditSlider(topBar, {
-        label = "Scale", labelWidth = 36, min = 50, max = 150, suffix = "%", deferSet = true,
-        get = function() return math.floor(addon.GetUIScale() * 100 + 0.5) end,
-        set = function(v) addon.SetUIScale(v / 100) end,
-    })
-    scaleSlider:SetPoint("RIGHT", moveUIBtn, "LEFT", -14, 0)
+    local title = header:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", 20, -17)
+    local titleFont, _, titleFlags = title:GetFont()
+    if titleFont then title:SetFont(titleFont, 18, titleFlags) end
+    UI.tint(title, C.textWhite)
 
-    -- These write the same saved settingsWinW/H the resize grip persists (and are
-    -- refreshed from it), so typed size and corner-drag stay in sync.
-    local heightStepper = buildSizeStepper(topBar, {
-        label = "H", min = MIN_WIN_H, max = MAX_WIN_H, step = 10,
-        get = function() return math.floor(f:GetHeight() + 0.5) end,
-        set = function(v)
-            f:SetHeight(v)
-            if addon.db and addon.db.settings then addon.db.settings.settingsWinH = v end
-        end,
-    })
-    heightStepper:SetPoint("RIGHT", scaleSlider, "LEFT", -16, 0)
+    local subtitle = header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    subtitle:SetPoint("BOTTOMLEFT", title, "BOTTOMRIGHT", 10, 1)
+    subtitle:SetJustifyH("LEFT")
+    subtitle:SetWordWrap(false)
+    UI.tint(subtitle, C.textGrey)
 
-    local widthStepper = buildSizeStepper(topBar, {
-        label = "W", min = MIN_WIN_W, max = MAX_WIN_W, step = 10,
-        get = function() return math.floor(f:GetWidth() + 0.5) end,
-        set = function(v)
-            f:SetWidth(v)
-            if addon.db and addon.db.settings then addon.db.settings.settingsWinW = v end
-        end,
-    })
-    widthStepper:SetPoint("RIGHT", heightStepper, "LEFT", -10, 0)
+    -- Hairline under the header with an accent stretch beneath the title.
+    local headRule = hairline(header)
+    headRule:SetHeight(1)
+    headRule:SetPoint("BOTTOMLEFT", 20, 0)
+    headRule:SetPoint("BOTTOMRIGHT", -12, 0)
+    local headAccent = hairline(header, C.red, "ARTWORK")
+    headAccent:SetHeight(1)
+    headAccent:SetPoint("LEFT", headRule, "LEFT", 0, 0)
 
-    -- Anchored to the settings window rather than parented to it, so it stays put
-    -- and readable while the window it is recolouring redraws underneath.
-    local colorsBtn = flatButton(topBar, "Colors", 70, 22)
-    colorsBtn:SetPoint("RIGHT", widthStepper, "LEFT", -14, 0)
-    colorsBtn:SetScript("OnClick", function()
-        local popup = getColorsPopup()
-        if popup:IsShown() then
-            popup:Hide()
-        else
-            popup:SetScale(addon.GetUIScale())
-            popup:ClearAllPoints()
-            popup:SetPoint("TOPLEFT", f, "TOPRIGHT", 8, 0)
-            popup:Refresh()
-            popup:Show()
-        end
-    end)
+    -- The subtitle gets whatever the title and buttons leave, truncating past that.
+    local RIGHT_CLUSTER = 12 + 24 + 8 + 90 + 14
+    local function fitSubtitle()
+        local avail = (header:GetWidth() or 0) - 20 - (title:GetStringWidth() or 0) - 10 - RIGHT_CLUSTER
+        subtitle:SetWidth(math.max(1, avail))
+    end
+    header:SetScript("OnSizeChanged", fitSubtitle)
+
+    -- ── Page area ──────────────────────────────────────────────────────────
+    local content = CreateFrame("Frame", nil, f, "BackdropTemplate")
+    content:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 6, -4)
+    content:SetPoint("BOTTOMRIGHT", footer, "TOPRIGHT", -2, 2)
+    applyBackdrop(content, 1, CLEAR)
+
+    -- Anchored to the settings window rather than parented to it, so the colour
+    -- editor stays readable while the window it recolours redraws underneath.
     f:HookScript("OnHide", function()
         if UI.colorsPopup then UI.colorsPopup:Hide() end
     end)
-
-    local content = CreateFrame("Frame", nil, f, "BackdropTemplate")
-    -- 2px gap below the top bar. The tab bars still line up with the sidebar nav
-    -- because the top bar is 6px taller than its contents need.
-    content:SetPoint("TOPLEFT", topBar, "BOTTOMLEFT", 0, -2)
-    content:SetPoint("BOTTOMRIGHT", -2, 2)
-    applyBackdrop(content, 1, C.panelDeep)
 
     -- Resize grip, bottom-right. Leaves the window's edges alone and just
     -- starts/stops a native resize; every panel re-anchors off `content`, and
@@ -2654,19 +3194,108 @@ local function createMainFrame()
             addon.db.settings.settingsWinW = f:GetWidth()
             addon.db.settings.settingsWinH = f:GetHeight()
         end
-        widthStepper:Refresh()
-        heightStepper:Refresh()
+        -- The Appearance page's width/height boxes, once it has been built.
+        for _, row in ipairs(f.windowControls) do row:Refresh() end
     end)
 
-    f.topBar  = topBar
-    f.sidebar = sidebar
-    f.content = content
-    f.tabs    = {}
-    f.panels  = {}
-    f.tabDots = {}   -- key -> status dot texture, for tabs that registered a status()
+    f.header    = header
+    f.topBar    = header     -- the old name, for anything still reaching for it
+    f.footer    = footer
+    f.sidebar   = sidebar
+    f.nav       = nav
+    f.navScroll = navScroll
+    f.content   = content
+    f.tabs      = {}
+    f.panels    = {}
+    f.tabDefs   = {}   -- key -> registered def, for the header's title/subtitle
+    f.tabDots   = {}   -- key -> status dot texture, for tabs that registered a status()
+    f.windowControls = {}
+
+    function f:SetHeading(key)
+        local def = self.tabDefs[key]
+        title:SetText(def and (def.label or def.key) or "")
+        subtitle:SetText(def and def.desc or "")
+        headAccent:SetWidth(math.max(1, title:GetStringWidth() or 1))
+        fitSubtitle()
+    end
 
     tinsert(UISpecialFrames, "DrievSettingsFrame")
     return f
+end
+
+-- Opens the colour editor beside the settings window, or closes it.
+function UI.ToggleColorsPopup()
+    local popup = getColorsPopup()
+    if popup:IsShown() then popup:Hide(); return end
+    popup:SetScale(addon.GetUIScale())
+    popup:ClearAllPoints()
+    if UI.frame then
+        popup:SetPoint("TOPLEFT", UI.frame, "TOPRIGHT", 8, 0)
+    else
+        popup:SetPoint("CENTER")
+    end
+    popup:Refresh()
+    popup:Show()
+end
+
+-- The window's own settings: what used to crowd the top bar (scale, typed size,
+-- the colour editor) gets a page under Settings.
+local function buildAppearancePanel(parent)
+    local shell, panel = makeScrollPanel(parent)
+    local f = parent:GetParent()
+
+    local winHeader = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    winHeader:SetPoint("TOPLEFT", 14, -14)
+    winHeader:SetText("Window")
+    UI.tint(winHeader, C.red)
+
+    local scaleRow = buildEditSlider(panel, {
+        label = "Scale", labelWidth = 56, min = 50, max = 150, suffix = "%", deferSet = true,
+        get = function() return math.floor(addon.GetUIScale() * 100 + 0.5) end,
+        set = function(v) addon.SetUIScale(v / 100) end,
+    })
+    scaleRow:SetPoint("TOPLEFT", winHeader, "BOTTOMLEFT", 0, -12)
+    attachTooltip(scaleRow, "Scale", "Size of this settings window. Drag the handle or type a value.")
+
+    -- These write the same saved settingsWinW/H the resize grip persists (and are
+    -- refreshed from it), so typed size and corner-drag stay in sync.
+    local widthRow = buildSizeStepper(panel, {
+        label = "Width", labelWidth = 56, min = MIN_WIN_W, max = MAX_WIN_W, step = 10,
+        get = function() return math.floor(f:GetWidth() + 0.5) end,
+        set = function(v)
+            f:SetWidth(v)
+            if addon.db and addon.db.settings then addon.db.settings.settingsWinW = v end
+        end,
+    })
+    widthRow:SetPoint("TOPLEFT", scaleRow, "BOTTOMLEFT", 0, -10)
+
+    local heightRow = buildSizeStepper(panel, {
+        label = "Height", labelWidth = 56, min = MIN_WIN_H, max = MAX_WIN_H, step = 10,
+        get = function() return math.floor(f:GetHeight() + 0.5) end,
+        set = function(v)
+            f:SetHeight(v)
+            if addon.db and addon.db.settings then addon.db.settings.settingsWinH = v end
+        end,
+    })
+    heightRow:SetPoint("TOPLEFT", widthRow, "BOTTOMLEFT", 0, -10)
+
+    local colorsHeader = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    colorsHeader:SetPoint("TOPLEFT", heightRow, "BOTTOMLEFT", 0, -24)
+    colorsHeader:SetText("Colors")
+    UI.tint(colorsHeader, C.red)
+
+    local colorsBtn = flatButton(panel, "Open Color Editor", 150, 24)
+    colorsBtn:SetPoint("TOPLEFT", colorsHeader, "BOTTOMLEFT", 0, -12)
+    colorsBtn:SetScript("OnClick", UI.ToggleColorsPopup)
+    attachTooltip(colorsBtn, "Color editor",
+        "Themes, accent presets, every palette colour and the window opacity. It opens beside this window so you can watch the change land.")
+
+    f.windowControls = { widthRow, heightRow }
+
+    shell:SetScript("OnShow", function()
+        scaleRow:Refresh(); widthRow:Refresh(); heightRow:Refresh()
+    end)
+    return shell
 end
 
 -- ── Profile export/import popup ─────────────────────────────────────────────
@@ -3798,50 +4427,105 @@ local function sortedTabs()
     return list
 end
 
+-- Sidebar sections. A tab names one with `group`; a tab naming none (or one
+-- nobody registered) lands under "Modules", so a third-party tab still shows.
+-- Empty sections are skipped.
+UI.navGroups = {
+    { key = "core",      label = "Core",      order = 10 },
+    { key = "combat",    label = "Combat",    order = 20 },
+    { key = "interface", label = "Interface", order = 30 },
+    { key = "gear",      label = "Gear",      order = 40 },
+    { key = "modules",   label = "Modules",   order = 80 },
+    { key = "settings",  label = "Settings",  order = 90 },
+}
+
+function UI.RegisterNavGroup(def)
+    if not (def and def.key) then return end
+    for _, g in ipairs(UI.navGroups) do
+        if g.key == def.key then return end
+    end
+    def.order = def.order or 70
+    UI.navGroups[#UI.navGroups + 1] = def
+end
+
+-- [{ group = def, tabs = { tabDef, ... } }] in sidebar order.
+local function groupedTabs()
+    local known = {}
+    for _, g in ipairs(UI.navGroups) do known[g.key] = true end
+
+    local buckets = {}
+    for _, def in ipairs(sortedTabs()) do
+        local key = known[def.group] and def.group or "modules"
+        buckets[key] = buckets[key] or {}
+        table.insert(buckets[key], def)
+    end
+
+    local groups = {}
+    for _, g in ipairs(UI.navGroups) do groups[#groups + 1] = g end
+    table.sort(groups, function(a, b) return a.order < b.order end)
+
+    local out = {}
+    for _, g in ipairs(groups) do
+        if buckets[g.key] then out[#out + 1] = { group = g, tabs = buckets[g.key] } end
+    end
+    return out
+end
+
+local NAV_ITEM_H    = 26
+local NAV_GROUP_H   = 22   -- a section label, plus the air above its first entry
+local NAV_GROUP_GAP = 10
+
 function UI.GetFrame()
     if UI.frame then return UI.frame end
 
     local f = createMainFrame()
+    local nav = f.nav
 
-    -- Vertical sidebar nav, built from whatever tabs registered. Buttons stack
-    -- top→down, full sidebar width.
-    local defs = sortedTabs()
-    local prevNav
-    for _, def in ipairs(defs) do
-        local tab = createSideTab(f.sidebar, def.label or def.key)
-        if prevNav then
-            tab:SetPoint("TOPLEFT",  prevNav, "BOTTOMLEFT",  0, -2)
-            tab:SetPoint("TOPRIGHT", prevNav, "BOTTOMRIGHT", 0, -2)
-        else
-            -- Start below the sidebar brand header (title + version).
-            tab:SetPoint("TOPLEFT",  f.sidebar, "TOPLEFT",   3, -48)
-            tab:SetPoint("TOPRIGHT", f.sidebar, "TOPRIGHT", -3, -48)
+    -- Section labels and entries stack down the nav, full sidebar width so the
+    -- active entry's accent bar sits on the sidebar's edge.
+    local y, firstKey = 0, nil
+    for gi, entry in ipairs(groupedTabs()) do
+        if gi > 1 then y = y + NAV_GROUP_GAP end
+        local label = nav:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        label:SetPoint("TOPLEFT", 16, -(y + 4))
+        label:SetText((entry.group.label or entry.group.key):upper())
+        UI.tint(label, C.red)
+        y = y + NAV_GROUP_H
+
+        for _, def in ipairs(entry.tabs) do
+            local tab = createSideTab(nav, def.label or def.key, NAV_ITEM_H)
+            tab.text:SetFontObject("GameFontNormal")
+            tab.text:ClearAllPoints()
+            tab.text:SetPoint("LEFT", 16, 0)
+            tab.indicator:SetWidth(3)
+            tab:SetPoint("TOPLEFT", 0, -y)
+            tab:SetPoint("TOPRIGHT", 0, -y)
+            tab:SetScript("OnClick", function() selectTab(f, def.key) end)
+
+            -- Right-aligned status dot. The label gets a matching right bound so a
+            -- long name truncates instead of running under it.
+            if def.status then
+                local dot = tab:CreateTexture(nil, "OVERLAY")
+                dot:SetTexture(WHITE)
+                dot:SetSize(6, 6)
+                dot:SetPoint("RIGHT", -14, 0)
+                tab.text:SetPoint("RIGHT", dot, "LEFT", -6, 0)
+                tab.text:SetJustifyH("LEFT")
+                f.tabDots[def.key] = dot
+            end
+
+            f.tabs[def.key]    = tab
+            f.tabDefs[def.key] = def
+            -- Deferred: each panel is built by activateTab on first selection, so
+            -- opening the window pays only for the tab it lands on.
+            f.panels[def.key]  = function() return def.build(f.content) end
+            firstKey = firstKey or def.key
+            y = y + NAV_ITEM_H + 1
         end
-        tab:SetScript("OnClick", function() selectTab(f, def.key) end)
-
-        -- Right-aligned status dot. The label gets a matching right bound so a long name
-        -- truncates instead of running under it.
-        if def.status then
-            local dot = tab:CreateTexture(nil, "OVERLAY")
-            dot:SetTexture(WHITE)
-            dot:SetSize(8, 8)
-            dot:SetPoint("RIGHT", -10, 0)
-            tab.text:SetPoint("RIGHT", dot, "LEFT", -6, 0)
-            tab.text:SetJustifyH("LEFT")
-            f.tabDots[def.key] = dot
-        end
-
-        f.tabs[def.key] = tab
-        prevNav = tab
     end
+    nav:SetHeight(y + 4)
 
-    -- Deferred: each panel is built by activateTab on first selection, so opening
-    -- the window pays only for the tab it lands on.
-    for _, def in ipairs(defs) do
-        f.panels[def.key] = function() return def.build(f.content) end
-    end
-
-    if defs[1] then selectTab(f, defs[1].key) end
+    if firstKey then selectTab(f, firstKey) end
 
     UI.frame = f
     -- Dots reflect saved state, so re-sync every time the window opens (profile
@@ -3868,18 +4552,32 @@ end
 -- Core's own tabs. Module addons register theirs from their own files, so they
 -- slot into the gaps and disappear when those addons are disabled:
 --
---   10 General · 15 Swingtimer · 20 Particles · 30 Raid · 40 Trinkets
---   50 Item Rack · 60 Action Bars · 65 Nameplates · 70 Chat · 90 Profiles
+--   10 General · 15 Swingtimer · 16 GCD · 20 Particles · 30 Extras · 40 Trinkets
+--   50 Item Rack · 60 Action Bars · 62 Frames · 65 Nameplates · 70 Chat
+--   85 Appearance · 90 Profiles
 --
 -- Spaced out rather than 1..9 so a module can be slipped between two later.
-UI.RegisterTab({ key = "general",   label = "General",   order = 10, build = buildGeneralTabPanel })
-UI.RegisterTab({ key = "raid",      label = "Raid",      order = 30, build = buildRaidTabPanel,
-    -- Raid Frames is the one toggleable module on this tab.
+-- `group` picks the sidebar section (UI.navGroups); `desc` is the subtitle the
+-- header shows beside the page title.
+UI.RegisterTab({ key = "general",   label = "General",   order = 10, group = "core",
+    desc = "Input, minimap, time to kill and tooltip", build = buildGeneralTabPanel })
+UI.RegisterTab({ key = "extras",    label = "Extras",    order = 30, group = "core",
+    desc = "Error text, interact key, raid tools, edit mode and ticks", build = buildExtrasTabPanel,
+    -- Lit while anything toggleable on it is on: Hide Error Text, Raid Frames
+    -- or either tick bar.
     status = function()
-        local d = addon.db and addon.db.settings and addon.db.settings.raidFrames
-        return d and d.enabled or false
+        local s = addon.db and addon.db.settings
+        if not s then return false end
+        local t = s.ticks
+        return s.hideErrorFrame
+            or (s.raidFrames and s.raidFrames.enabled)
+            or (t and ((t.fsr and t.fsr.enabled) or (t.tick and t.tick.enabled)))
+            or false
     end })
-UI.RegisterTab({ key = "profiles",  label = "Profiles",  order = 90, build = buildProfilesPanel })
+UI.RegisterTab({ key = "appearance", label = "Appearance", order = 85, group = "settings",
+    desc = "Window scale, size and colors", build = buildAppearancePanel })
+UI.RegisterTab({ key = "profiles",  label = "Profiles",  order = 90, group = "settings",
+    desc = "Switch, copy, export and import profiles", build = buildProfilesPanel })
 
 function addon.ToggleUI()
     local f = UI.GetFrame()
@@ -4397,9 +5095,11 @@ UI.widgets = {
     applyBackdrop       = applyBackdrop,
     attachTooltip       = attachTooltip,
     flatButton          = flatButton,
+    boxedClose          = boxedClose,
     createTab           = createTab,
     createSideTab       = createSideTab,
     -- tab/panel switching
+    styleTab            = styleTab,     -- paint one tab/list row as active or not
     activateTab         = activateTab,
     selectTab           = selectTab,
     selectSubTab        = selectSubTab,

@@ -269,7 +269,7 @@ local function popEvent(name)
     local st = state[name]
     if st and (st.noRestore or st.overridden) then return end
     local setname = IR.GetEventSet(name)
-    if setname then IR.UnequipSet(setname) end
+    if setname then IR.UnequipSet(setname, true) end
 end
 
 -- The condition stopped holding (or the event was switched off): give the gear

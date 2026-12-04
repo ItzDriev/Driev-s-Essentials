@@ -1,4 +1,4 @@
-## Interface: 11507
+## Interface: 11509
 ## Title: |cfffb2c36Driev's|r |cffffffffEssentials|r - Trinkets
 ## Notes: Trinket display/bag menu with combat swapping and auto-queue. Requires Driev's Essentials.
 ## Version: 1.1.3

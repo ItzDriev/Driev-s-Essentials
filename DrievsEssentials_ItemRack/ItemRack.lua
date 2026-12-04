@@ -59,6 +59,10 @@ addon.RegisterDefaults("itemRack", {
     setMenuWrap         = false,  -- user-defined wrap point for menus
     setMenuWrapValue    = 3,
     setListOpen         = true,   -- set editor's slide-out set list starts open
+    -- [slot] = "HORIZONTAL" / "VERTICAL" for a character sheet slot whose menu
+    -- has been flipped. A slot with no entry runs the way the sheet's own layout
+    -- suggests (see dockMenuToSheetSlot).
+    sheetMenuOrient     = {},
 
     -- movable buttons
     locked              = false,  -- buttons can't be dragged / borders hidden
@@ -76,6 +80,13 @@ addon.RegisterDefaults("itemRack", {
     hotkeyFont          = addon.Font.New({
         font = "Arial Narrow", size = 13, x = -2, y = -2,
     }),
+    -- The set's name on the set button and on each set in the menu it opens.
+    -- Each place has its own toggle; one font block styles both, so a set reads
+    -- the same in each. Its defaults are the small outlined white text both
+    -- always had, lifted 2px off the button's bottom edge.
+    showSetName         = true,   -- on the set button
+    showSetMenuNames    = true,   -- under each set in the set button's menu
+    setNameFont         = addon.Font.New({ size = 10, y = 2 }),
     cooldownCount       = false,
     largeNumbers        = false,
     cooldown90          = false,
@@ -97,6 +108,21 @@ addon.RegisterDefaults("itemRack", {
     tooltipFollow       = false,
     showSetInTooltip    = true,
     disableAltClick     = false,  -- let Alt+click fall through (self-cast) on buttons
+
+    -- stuck protection (ItemRackEquip.lua, "When gear may move"): each keeps the
+    -- game from being handed a swap at a moment that can leave its items locked
+    -- until a relog. All off by default — opt-in, so swapping behaves exactly as
+    -- it always has until someone turns one on. Times in seconds, and kept while
+    -- a guard is off so switching it on picks up where it was left.
+    swapSpacingOn       = false,  -- a set swap waits until the inventory's been quiet...
+    swapSpacing         = 0.5,    -- ...this long
+    combatGraceOn       = false,  -- just out of combat still counts as combat...
+    combatGrace         = 1,      -- ...for this long
+    latestPickWins      = false,  -- a newer set press replaces an older queued one
+    returnRefused       = false,  -- an item the game refuses goes back, never left on the cursor
+    skipStuckLocks      = false,  -- stop waiting on a lock that hasn't moved...
+    stuckLockAfter      = 5,      -- ...for this long
+    giveUpAfter         = 3,      -- abandon a swap after this long with nothing moving
 })
 
 -- Makes the block above pickable on its own in the Profiles tab's export,
@@ -659,15 +685,94 @@ function IR.ClearLockList()
     end
 end
 
+-- ── Client item locks ────────────────────────────────────────────────────────
+-- A lock is the client saying "this item is mid-move, wait for the server", and
+-- the swap engine waits on every one of them. That's right while they settle in
+-- a fraction of a second, and fatal when one never does: the client can lose a
+-- move outright and leave the item locked in its bag with nothing in flight —
+-- even dragging it by hand fails, and only a relog frees it. Waiting on THAT
+-- lock queued every later swap behind it for the rest of the session.
+--
+-- So each lock is timed from when it was first seen, and one that sits with no
+-- lock traffic at its location for IR.StuckLockAfter() stops counting as a move
+-- settling. MoveItem still reads the real lock and won't touch that item; every
+-- other swap carries on.
+
+-- Seconds a lock may sit unmoved before it stops counting, or nil while Stuck
+-- Protection has that switched off and every lock is waited on however old.
+function IR.StuckLockAfter()
+    local d = getData()
+    if not d.skipStuckLocks then return nil end
+    return d.stuckLockAfter or 5
+end
+
+local lockSeen = {}   -- [location key] = GetTime() the lock there was first seen
+
+-- Bag slots as bag*100+slot (as KnownItems packs them), equipment slots negated.
+local function lockKey(bagOrSlot, slot)
+    if slot then return bagOrSlot * 100 + slot end
+    return -bagOrSlot
+end
+
+-- ITEM_LOCK_CHANGED names the location that moved; any traffic there restarts
+-- its clock. Without a location, every clock restarts.
+function IR.NoteLockChanged(bagOrSlot, slot)
+    if bagOrSlot then
+        lockSeen[lockKey(bagOrSlot, slot)] = nil
+    else
+        wipe(lockSeen)
+    end
+end
+
+-- Updates one location's clock and says whether its lock is young enough to
+-- still be a move settling. `after` is IR.StuckLockAfter(), read once per scan.
+local function freshLock(locked, key, now, after)
+    if not locked then
+        lockSeen[key] = nil
+        return false
+    end
+    local seen = lockSeen[key]
+    if not seen then
+        lockSeen[key] = now
+        return true
+    end
+    return not after or now - seen < after
+end
+
+-- Whether the client is mid-move. Scans everything rather than stopping at the
+-- first hit, so every lock's clock starts as soon as it's visible.
 function IR.AnythingLocked()
+    local now, any, after = GetTime(), false, IR.StuckLockAfter()
     for i = 1, 19 do
-        if IsInventoryItemLocked(i) then return true end
+        if freshLock(IsInventoryItemLocked(i), -i, now, after) then any = true end
     end
     for bag = 0, 4 do
         for slot = 1, (GetContainerNumSlots(bag) or 0) do
-            if select(3, GetContainerItemInfo(bag, slot)) then return true end
+            if freshLock(select(3, GetContainerItemInfo(bag, slot)), bag * 100 + slot, now, after) then
+                any = true
+            end
         end
     end
+    return any
+end
+
+-- Links of the items the client has held locked for at least `minAge` seconds,
+-- for saying out loud what's stuck.
+function IR.LockedItems(minAge)
+    IR.AnythingLocked()   -- brings every clock up to date first
+    local now, items = GetTime(), {}
+    for key, seen in pairs(lockSeen) do
+        if now - seen >= (minAge or 0) then
+            local link
+            if key < 0 then
+                link = GetInventoryItemLink("player", -key)
+            else
+                link = GetContainerItemLink(math.floor(key / 100), key % 100)
+            end
+            table.insert(items, link or "an item")
+        end
+    end
+    return items
 end
 
 -- ── Hidden scanning tooltip ──────────────────────────────────────────────────
@@ -700,6 +805,10 @@ function IR.PlayerCanWear(invslot, bag, slot)
         _G["DrievItemRackScanTooltipTextRight" .. i]:SetTextColor(0, 0, 0)
         i = i + 1
     end
+    -- Re-owned rather than trusted to still be owned, as IR.WeaponEnchantName
+    -- does: a tooltip without an owner ignores SetBagItem and goes on answering
+    -- with the last item scanned.
+    scanTip:SetOwner(WorldFrame, "ANCHOR_NONE")
     scanTip:SetBagItem(bag, slot)
 
     for line = 2, scanTip:NumLines() do
@@ -719,14 +828,29 @@ function IR.PlayerCanWear(invslot, bag, slot)
 end
 
 function IR.IsSoulbound(bag, slot)
+    scanTip:SetOwner(WorldFrame, "ANCHOR_NONE")
     scanTip:SetBagItem(bag, slot)
-    for i = 2, 5 do
+    -- Only as far as this tooltip goes: the lines below a short one still hold
+    -- whatever the last, longer one said — "Soulbound" included.
+    for i = 2, math.min(5, scanTip:NumLines()) do
         local line = _G["DrievItemRackScanTooltipTextLeft" .. i]
         local text = line and line:GetText()
         if text == ITEM_SOULBOUND or text == ITEM_BIND_QUEST or text == ITEM_CONJURED then
             return true
         end
     end
+end
+
+-- What "Hide tradable items" keeps out of the menus: gear that isn't soulbound
+-- yet, i.e. bind-on-equip you're carrying to sell or pass on. An item that never
+-- binds at all is neither, so it stays — the guild tabard is the one that
+-- matters. It never reads "Soulbound", which had it vanish from the tabard menu
+-- the moment it came off.
+function IR.IsTradable(bag, slot)
+    if IR.IsSoulbound(bag, slot) then return false end
+    local link = GetContainerItemLink(bag, slot)
+    -- The 14th return is the bind type; 0 is Enum.ItemBind.None.
+    return not (link and select(14, GetItemInfo(link)) == 0)
 end
 
 -- ── Hidden menu entries ──────────────────────────────────────────────────────
@@ -1092,6 +1216,23 @@ local function sanitiseSet(set)
             end
         end
     end
+    -- A conditional's own ticks (which world buffs) go with it, or the swaps
+    -- would arrive with nothing to hold on.
+    for key, opts in pairs(set.condOptions or {}) do
+        if type(key) == "string" and type(opts) == "table" then
+            local clean
+            for opt, on in pairs(opts) do
+                if type(opt) == "string" and on == true then
+                    clean = clean or {}
+                    clean[opt] = true
+                end
+            end
+            if clean then
+                out.condOptions = out.condOptions or {}
+                out.condOptions[key] = clean
+            end
+        end
+    end
 
     -- An icon is a texture path on older clients and a bare file ID on newer ones.
     -- Accepting only strings quietly dropped every file-ID icon on the way out, so
@@ -1354,7 +1495,9 @@ local locksChanged = makeDebounce(0.2, function()
     elseif IR.MenuIsVisible and IR.MenuIsVisible() and IR.BankOpen and not IR.AnythingLocked() then
         IR.HideMenu()
         IR.BuildMenu()
-    elseif IR.SetsWaiting and #IR.SetsWaiting > 0 and not IR.AnythingLocked() then
+    elseif IR.SetsWaiting and #IR.SetsWaiting > 0 and IR.ReadyForNextSwap() then
+        -- Not ready usually means the spacing between swaps hasn't run out yet;
+        -- the watchdog, armed while anything is queued, picks it up from there.
         IR.ProcessSetsWaiting()
     end
     -- Locks having settled is what "the client finished applying our moves"
@@ -1437,6 +1580,9 @@ function handlers.PLAYER_LOGIN()
     -- After InitButtons: the first event pass can equip a set, which redraws
     -- the set button.
     if IR.InitEvents then IR.InitEvents() end
+    -- After that: it takes its first reading of what's worn, and an event that
+    -- fires on login moves gear.
+    if IR.InitAutoSwap then IR.InitAutoSwap() end
 
     -- ── Legacy macro/script compatibility ────────────────────────────────────
     -- The original ItemRack exposed a global `ItemRack` table plus bare
@@ -1462,12 +1608,19 @@ end
 
 function handlers.UNIT_INVENTORY_CHANGED(unit)
     if unit ~= "player" then return end
+    -- First: it's what files away the item a slot just lost, and the rest of
+    -- this can end up moving gear again before the next pass.
+    if IR.NoteAutoSwapInventory then IR.NoteAutoSwapInventory() end
     if IR.UpdateButtons then IR.UpdateButtons() end
     if IR.MenuIsVisible and IR.MenuIsVisible() then IR.BuildMenu() end
     if IR.RefreshSetEditorInv then IR.RefreshSetEditorInv() end
 end
 
-function handlers.ITEM_LOCK_CHANGED()
+function handlers.ITEM_LOCK_CHANGED(bagOrSlot, slot)
+    -- Lock traffic means items are moving; the next set swap keeps its distance
+    -- (see swapSpacing in ItemRackEquip.lua).
+    IR.lastItemActivity = GetTime()
+    IR.NoteLockChanged(bagOrSlot, slot)
     IR.locksHaveChanged = true
     locksChanged()
 end
@@ -1501,6 +1654,30 @@ function handlers.PLAYER_REGEN_DISABLED()
     IR.regenGrace = nil
 end
 
+-- Seconds after combat (or death) ends that still count as combat — 0 while
+-- Stuck Protection has it off. Combat drops for a moment between pulls all the
+-- time, and a swap fired the instant it does is in flight when it comes straight
+-- back.
+function IR.CombatGrace()
+    local d = getData()
+    if not d.combatGraceOn then return 0 end
+    return d.combatGrace or 1
+end
+
+-- Runs the combat queue once the grace window from the latest combat-end is
+-- over. Re-arms for what's left if the window was lengthened since this was
+-- scheduled; a later combat-end schedules its own, and ProcessCombatQueue just
+-- declines while any window (or combat itself) is still on.
+local function runCombatQueueAfterGrace()
+    if IR.IsCasting() then return end
+    local left = IR.combatEndedAt and (IR.CombatGrace() - (GetTime() - IR.combatEndedAt)) or 0
+    if left > 0 and not InCombatLockdown() then
+        C_Timer.After(left + 0.1, runCombatQueueAfterGrace)
+        return
+    end
+    IR.ProcessCombatQueue()
+end
+
 local function leftCombatOrDeath()
     IR.inCombat = InCombatLockdown()
     if IR.FlushBindingClickPhase then IR.FlushBindingClickPhase() end
@@ -1509,8 +1686,18 @@ local function leftCombatOrDeath()
     -- being in progress, and the early return below would otherwise leave the
     -- buttons in their in-combat state whenever a fight ends mid-cast.
     if IR.ReflectHideOOC then IR.ReflectHideOOC() end
-    if IR.IsCasting() then return end
-    IR.ProcessCombatQueue()
+    -- Not this instant: combat that drops between pulls is often straight back
+    -- within the second, and a swap in flight when it does can leave its items
+    -- locked until a relog. IR.CombatBlocksSwaps holds everything off for the
+    -- grace window from here, and the queue runs once it's over — straight away
+    -- with the window switched off.
+    IR.combatEndedAt = GetTime()
+    local grace = IR.CombatGrace()
+    if grace > 0 then
+        C_Timer.After(grace + 0.1, runCombatQueueAfterGrace)
+    elseif not IR.IsCasting() then
+        IR.ProcessCombatQueue()
+    end
 end
 handlers.PLAYER_REGEN_ENABLED = leftCombatOrDeath
 handlers.PLAYER_UNGHOST       = leftCombatOrDeath

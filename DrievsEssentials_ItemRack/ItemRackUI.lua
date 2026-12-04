@@ -122,7 +122,8 @@ local function buildGeneralPanel(parent)
         .. "Drag a button to move its whole bar; drag one bar against another to join them. "
         .. "|cffffffffShift+drag|r pulls a single button out into a bar of its own.\n"
         .. "Drag a pop-out menu to snap it to any side of its button; |cffffffffright-click|r the menu's "
-        .. "background to flip which way it grows. Each bar remembers its own menu placement.")
+        .. "background to flip which way it grows. Each bar remembers its own menu placement.\n"
+        .. "Character sheet menus flip the same way while unlocked, and each slot remembers its own.")
 
     local editorBtn = flatButton(panel, "Open Set Editor", 150, 24)
     editorBtn:SetPoint("TOPLEFT", blurb, "BOTTOMLEFT", 0, -10)
@@ -226,7 +227,8 @@ local function buildGeneralPanel(parent)
     allowEmpty:SetPoint("TOPLEFT", sheetMenus, "TOPLEFT", COL_X, 0)
 
     local hideTradables = optionCheck(panel, checks, "Hide tradable items", "hideTradables",
-        "Keep items that aren't soulbound out of the menus.")
+        "Keep items that aren't soulbound yet out of the menus — bind-on-equip gear you're carrying to sell or pass on.\n\n"
+        .. "Items that never bind at all, like a guild tabard, are still listed: wearing one can't bind it.")
     hideTradables:SetPoint("TOPLEFT", allowEmpty, "BOTTOMLEFT", 0, -6)
 
     local allowHidden = optionCheck(panel, checks, "Allow hiding menu entries", "allowHidden",
@@ -294,11 +296,116 @@ local function buildGeneralPanel(parent)
         "Show tooltips beside the mouse rather than in their usual corner.")
     followTips:SetPoint("TOPLEFT", tinyTips, "BOTTOMLEFT", 0, -6)
 
+    -- ── Stuck protection ─────────────────────────────────────────────────────
+    -- The engine's guards against the game locking gear until a relog (see "When
+    -- gear may move" in ItemRackEquip.lua). Each reads its setting live, so a
+    -- change takes effect on the next swap.
+    local stuckHdr = sectionHeader(panel, "Stuck Protection", setInTip, 18)
+
+    local stuckNote = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    stuckNote:SetPoint("TOPLEFT", stuckHdr, "BOTTOMLEFT", 0, -14)
+    stuckNote:SetWidth(520)
+    stuckNote:SetJustifyH("LEFT")
+    UI.tint(stuckNote, C.textGrey)
+    stuckNote:SetText("A swap that reaches the game at a bad moment — right on the heels of another, "
+        .. "or as combat starts — can leave its gear locked until you relog. No addon can undo that; "
+        .. "these keep Item Rack from swapping at those moments. Each is off until you turn it on.")
+
+    local steppers, dimmed = {}, {}
+
+    local function tip(widget, title, body)
+        widget:HookScript("OnEnter", function(self) IR.OnTooltip(self, title, body) end)
+        widget:HookScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+
+    -- A guard's time, in the second column of `row`. While the switch named by
+    -- `onKey` is off it's dimmed but still editable, so a value can be set before
+    -- switching it on.
+    local function secondsStepper(row, key, default, min, max, step, title, body, onKey)
+        local st = buildStepper(panel, {
+            min = min, max = max, step = step, valueWidth = 34,
+            format = function(v)
+                return step < 1 and string.format("%.1f", v) or string.format("%d", v)
+            end,
+            get = function() return getData()[key] or default end,
+            set = function(v) getData()[key] = v end,
+        })
+        st:SetPoint("LEFT", row, "LEFT", COL_X, 0)
+        local unit = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        unit:SetPoint("LEFT", st.plus, "RIGHT", 6, 0)
+        unit:SetText("sec")
+        UI.tint(unit, C.textGrey)
+        tip(st, title, body); tip(st.value, title, body); tip(st.plus, title, body)
+        steppers[#steppers + 1] = st
+        if onKey then
+            dimmed[#dimmed + 1] = { key = onKey, parts = { st, st.value, st.plus, unit } }
+        end
+        return st
+    end
+
+    local function syncDimmed()
+        local d = getData()
+        for _, entry in ipairs(dimmed) do
+            local a = d[entry.key] and 1 or 0.4
+            for _, part in ipairs(entry.parts) do part:SetAlpha(a) end
+        end
+    end
+
+    local spacingOn = optionCheck(panel, checks, "Space out set swaps", "swapSpacingOn",
+        "Hold each set swap until your gear has sat still for the time beside this. Spamming set "
+        .. "keys then can't fire swaps back to back — the most common way gear gets stuck.",
+        syncDimmed)
+    spacingOn:SetPoint("TOPLEFT", stuckNote, "BOTTOMLEFT", 0, -12)
+    secondsStepper(spacingOn, "swapSpacing", 0.5, 0.1, 3, 0.1, "Swap Spacing",
+        "How long gear has to sit still before the next set swap starts.", "swapSpacingOn")
+
+    local graceOn = optionCheck(panel, checks, "Wait after combat", "combatGraceOn",
+        "Treat the first moments after combat as still in it, so swaps queued during the fight "
+        .. "wait them out. Combat often drops for an instant between pulls and comes straight back, "
+        .. "and a swap sent in that gap is caught in flight.",
+        syncDimmed)
+    graceOn:SetPoint("TOPLEFT", spacingOn, "BOTTOMLEFT", 0, -8)
+    secondsStepper(graceOn, "combatGrace", 1, 0.1, 5, 0.1, "Combat Grace",
+        "How long after combat (or death) ends before queued swaps go ahead.", "combatGraceOn")
+
+    local skipOn = optionCheck(panel, checks, "Skip past stuck locks", "skipStuckLocks",
+        "Stop waiting on an item the game has held locked this long. That item still isn't "
+        .. "touched, but every other swap carries on instead of queuing behind it until you relog.\n\n"
+        .. "Off, Item Rack waits on every lock however long it lasts.",
+        syncDimmed)
+    skipOn:SetPoint("TOPLEFT", graceOn, "BOTTOMLEFT", 0, -8)
+    secondsStepper(skipOn, "stuckLockAfter", 5, 2, 30, 1, "Stuck After",
+        "How long a lock has to sit unchanged before it counts as stuck. Lag can hold a real "
+        .. "swap's lock for a second or two, so very low values may jump the gun.", "skipStuckLocks")
+
+    local giveUpLbl = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    giveUpLbl:SetPoint("TOPLEFT", skipOn, "BOTTOMLEFT", 0, -8)
+    giveUpLbl:SetHeight(STEPPER_ROW_H)
+    giveUpLbl:SetText("Give up on a stalled swap after")
+    UI.tint(giveUpLbl, C.textWhite)
+    secondsStepper(giveUpLbl, "giveUpAfter", 3, 1, 15, 0.5, "Give Up After",
+        "A swap that can't move anything for this long is dropped, with a message saying why, "
+        .. "so it can't hold up every set after it. Time spent waiting on a cast, combat or a "
+        .. "settling lock doesn't count.")
+
+    local latestOn = optionCheck(panel, checks, "Only the last set pressed", "latestPickWins",
+        "While a swap is still going, a newer set press replaces an older one waiting its turn — "
+        .. "spamming between sets ends on your last choice in one swap, not a swap per press.\n\n"
+        .. "Swaps from events always run in turn.")
+    latestOn:SetPoint("TOPLEFT", giveUpLbl, "BOTTOMLEFT", 0, -10)
+
+    local returnOn = optionCheck(panel, checks, "Put refused items back", "returnRefused",
+        "If the game won't take an item into a slot, put it straight back where it came from "
+        .. "rather than leaving it on your cursor.")
+    returnOn:SetPoint("TOPLEFT", latestOn, "TOPLEFT", COL_X, 0)
+
     shell:HookScript("OnShow", function()
         local d = getData()
         for _, cb in ipairs(checks) do
             cb:SetChecked(d[cb.settingKey] and true or false)
         end
+        for _, st in ipairs(steppers) do st.Refresh() end
+        syncDimmed()
     end)
 
     return shell
@@ -315,6 +422,10 @@ local HOTKEY_FONT_LEGACY = {
     size  = "hotkeyFontSize", x = "hotkeyOffsetX", y = "hotkeyOffsetY",
     color = "hotkeyColor",
 }
+
+-- Set name text, as core's shared font block. Matches the engine's defaults
+-- (ItemRackButtons.lua): the small outlined white font the label always had.
+local SET_NAME_FONT_DEFAULT = addon.Font.New({ size = 10, y = 2 })
 
 -- Hover-highlighted variant of the shared swatch — the Layout panel puts these
 -- in dense rows, where a border that lights up is what tells you which one the
@@ -436,6 +547,20 @@ local function buildLayoutPanel(parent)
         function() IR.UpdateHotKeys() end)
     showKeys:SetPoint("TOPLEFT", hideOOC, "BOTTOMLEFT", 0, -6)
 
+    local showSetName = optionCheck(panel, checks, "Show set name on the set button", "showSetName",
+        "Write the equipped set's name across the bottom of the set button.\n\n"
+        .. "Font and placement are under |cffffffffSet Name Text|r below.",
+        function() IR.UpdateCurrentSet() end)
+    showSetName:SetPoint("TOPLEFT", showKeys, "BOTTOMLEFT", 0, -6)
+
+    -- No onChange: the menu is rebuilt every time it opens, and it can't be open
+    -- while the cursor is in here.
+    local showSetMenuNames = optionCheck(panel, checks, "Show set names in the set menu", "showSetMenuNames",
+        "Write each set's name under its icon in the menu the set button opens.\n\n"
+        .. "With it off, hovering a set still names it in the tooltip. Font and placement are "
+        .. "under |cffffffffSet Name Text|r below.")
+    showSetMenuNames:SetPoint("TOPLEFT", showSetName, "BOTTOMLEFT", 0, -6)
+
     local cdCount = optionCheck(panel, checks, "Cooldown numbers", "cooldownCount",
         "Write the remaining cooldown over items as a number.",
         function() IR.UpdateButtonCooldowns() end)
@@ -452,12 +577,9 @@ local function buildLayoutPanel(parent)
     -- ── Keybind text ─────────────────────────────────────────────────────────
     -- Font, size and placement. Same controls the Action Bars module offers for its
     -- hotkey text, so the two can be made to match.
-    local keyHdr = sectionHeader(panel, "Keybind Text", cd90, 18)
-    -- cd90 is the last row of the RIGHT column, and sectionHeader anchors to its
-    -- predecessor's left edge — which would start this header halfway across the
-    -- panel. Take cd90's depth but put the header back on the left margin.
-    keyHdr:ClearAllPoints()
-    keyHdr:SetPoint("TOPLEFT", cd90, "BOTTOMLEFT", -COL_X, -18)
+    -- Hangs off the LEFT column's last row: at four rows to the right column's
+    -- three it's the deeper of the two, and it already sits on the left margin.
+    local keyHdr = sectionHeader(panel, "Keybind Text", showSetMenuNames, 18)
 
     -- The shared font block — the same nine controls, in the same order, as every
     -- other configurable text in the addon. Text colour is one of them, which is
@@ -474,11 +596,34 @@ local function buildLayoutPanel(parent)
     })
     fontBox:SetPoint("TOPLEFT", keyHdr, "BOTTOMLEFT", 0, -14)
 
+    -- ── Set name text ────────────────────────────────────────────────────────
+    -- The same nine controls again, for the set's name. One block covers the set
+    -- button and the set entries in its menu, so the two always match.
+    local setNameHdr = sectionHeader(panel, "Set Name Text", fontBox, 18)
+
+    local setNameNote = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    setNameNote:SetPoint("TOPLEFT", setNameHdr, "BOTTOMLEFT", 0, -14)
+    setNameNote:SetWidth(520)
+    setNameNote:SetJustifyH("LEFT")
+    UI.tint(setNameNote, C.textGrey)
+    setNameNote:SetText("The name on the set button, and on each set in the menu it opens. "
+        .. "Offsets are from the bottom edge of the button.")
+
+    local setNameBox = buildFontOptions(panel, {
+        defaults   = SET_NAME_FONT_DEFAULT,
+        get        = function() return addon.Font.Block(getData(), "setNameFont") end,
+        -- Restyles the set button now; the menu picks it up as it next opens.
+        onChange   = function() IR.UpdateCurrentSet() end,
+        labelWidth = 120,
+        sizeMax    = 30,
+    })
+    setNameBox:SetPoint("TOPLEFT", setNameNote, "BOTTOMLEFT", 0, -10)
+
     -- ── This Bar ─────────────────────────────────────────────────────────────
     -- A dropdown picks a bar; the steppers below edit whichever is picked.
     -- `selected` is this closure's own notion of which cluster that is, so
     -- switching sub-tabs or profiles can't leave it pointing at a deleted bar.
-    local barsHdr = sectionHeader(panel, "This Bar", fontBox, 18)
+    local barsHdr = sectionHeader(panel, "This Bar", setNameBox, 18)
 
     local emptyNote = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     emptyNote:SetPoint("TOPLEFT", barsHdr, "BOTTOMLEFT", 0, -14)
@@ -596,6 +741,7 @@ local function buildLayoutPanel(parent)
         iconGapLbl.stepper.Refresh()
         wrapLbl.stepper.Refresh()
         fontBox:Refresh()
+        setNameBox:Refresh()
         refreshBlock()
     end)
 
@@ -685,12 +831,9 @@ local function buildEventsPanel(parent)
     blurb:SetJustifyH("LEFT")
     UI.tint(blurb, C.textGrey)
     blurb:SetText(
-        "Equip a set by itself whenever something happens — mounting up, walking into a city, sitting "
-        .. "down to drink. Point an event at one of your sets and it goes on while that lasts.\n"
-        .. "Events stack: mounting up in a city puts the mount set over the city set, and dismounting "
-        .. "drops you back into the city set rather than into whatever you wore before either.\n"
-        .. "|cffffffffEquipping a set yourself always wins|r — an event that is holding gear steps aside "
-        .. "and won't take your choice back off you when it ends.")
+        "Point an event at a set and it's worn while that event lasts. Events stack, so dismounting "
+        .. "in a city lands you in the city set.\n"
+        .. "|cffffffffEquipping a set yourself always wins.|r")
 
     local master = createCheckbox(panel, "Enable events", 200)
     master:SetPoint("TOPLEFT", blurb, "BOTTOMLEFT", 0, -12)
@@ -800,6 +943,8 @@ UI.RegisterTab({
     key   = "itemrack",
     label = "Item Rack",
     order = 50,
+    group = "gear",
+    desc  = "Gear sets, swap buttons and event swaps",
     build = buildItemRackPanel,
     status = function()
         local d = addon.db and addon.db.settings and addon.db.settings.itemRack

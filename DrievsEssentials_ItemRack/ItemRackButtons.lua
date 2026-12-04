@@ -628,6 +628,25 @@ local function stopMovingButton()
     end
 end
 
+-- ── Set name text ────────────────────────────────────────────────────────────
+-- The label under the set button's icon, and under every set in the menu that
+-- button opens. Each place has its own checkbox; one font block styles both,
+-- so a set reads the same in each.
+-- Applied wherever the text is written rather than once at creation, because
+-- Masque re-seats a Name region every time it skins one.
+local SET_NAME_DEFAULT = addon.Font.New({ size = 10, y = 2 })
+
+local function applySetNameStyle(btn)
+    local cfg = getData().setNameFont
+    addon.Font.ApplyAt(btn.irName, cfg, SET_NAME_DEFAULT, {
+        point = "BOTTOM", relativeTo = btn, relativePoint = "BOTTOM",
+        justifyH = "CENTER",
+    })
+    -- White unless the block's own colour is ticked, which is what the
+    -- highlight font this text was created with always drew.
+    addon.Font.ApplyColor(btn.irName, cfg, SET_NAME_DEFAULT, 1, 1, 1)
+end
+
 -- ── Button creation ──────────────────────────────────────────────────────────
 
 -- Parented to UIParent for life — see the Clusters comment for why it must never
@@ -1220,10 +1239,11 @@ end
 function IR.ReflectLock()
     if menuFrame then
         local locked = getData().locked
-        -- The background/border is the "this can be dragged" cue for a menu docked to a
-        -- movable cluster button. The set editor docks the same shared menuFrame to its
-        -- non-movable slot buttons, where the cue would be meaningless.
-        local showBorder = not locked and IR.menuMovable and true or false
+        -- The background/border is the "this can be moved or flipped" cue: a bar
+        -- button's menu drags and flips, a character sheet slot's flips. The set
+        -- editor docks the same shared menuFrame to its own slot buttons, where it
+        -- does neither and the cue would be meaningless.
+        local showBorder = not locked and (IR.menuMovable or IR.menuSheetSlot) and true or false
         menuFrame:EnableMouse(not locked)
         menuFrame:SetBackdropBorderColor(0.3, 0.3, 0.3, showBorder and 1 or 0)
         menuFrame:SetBackdropColor(0, 0, 0, showBorder and 0.85 or 0)
@@ -1269,7 +1289,8 @@ function IR.UpdateCurrentSet()
     if btn and Layout().buttons[SET_BTN] then
         btn.icon:SetTexture(texture)
         btn.icon:SetDesaturated(desaturate)
-        btn.irName:SetText(setname)
+        applySetNameStyle(btn)
+        btn.irName:SetText(getData().showSetName and setname or "")
     end
 end
 
@@ -1574,17 +1595,41 @@ local function stopMenuDrag()
     end
 end
 
+-- Defined with the character sheet integration further down; a flipped sheet
+-- menu is re-docked through it.
+local dockMenuToSheetSlot
+
+-- In trinket menu mode both trinket slots open the one merged menu at the top
+-- trinket, so they share which way it runs as well.
+local function sheetOrientKey(slot)
+    if slot == 14 and getData().trinketMenuMode then return 13 end
+    return slot
+end
+
 -- Right-clicking the menu's background — not an entry, which still equips —
--- flips which way the grid runs. Same gate as dragging.
+-- flips which way the grid runs. A bar's menu remembers it on the bar, a
+-- character sheet slot's in the profile, per slot. Only while unlocked, the same
+-- as dragging; the set editor's own slot menus have neither, so they can't flip.
 local function cycleMenuDirection()
-    if getData().locked or not IR.menuMovable then return end
-    local data = Layout().buttons[IR.menuMovable]
-    if not (data and data.cluster) then return end
-    local c = clusterData(data.cluster)
-    c.menuOrient = (c.menuOrient == "HORIZONTAL") and "VERTICAL" or "HORIZONTAL"
-    if IR.menuOpen then
-        IR.DockMenuToButton(IR.menuOpen)
-        IR.BuildMenu()
+    if getData().locked then return end
+    if IR.menuMovable then
+        local data = Layout().buttons[IR.menuMovable]
+        if not (data and data.cluster) then return end
+        local c = clusterData(data.cluster)
+        c.menuOrient = (c.menuOrient == "HORIZONTAL") and "VERTICAL" or "HORIZONTAL"
+        if IR.menuOpen then
+            IR.DockMenuToButton(IR.menuOpen)
+            IR.BuildMenu()
+        end
+    elseif IR.menuSheetSlot then
+        local slot  = IR.menuSheetSlot
+        local frame = _G["Character" .. IR.SlotInfo[slot].name]
+        if not frame then return end
+        local d = getData()
+        if type(d.sheetMenuOrient) ~= "table" then d.sheetMenuOrient = {} end
+        d.sheetMenuOrient[sheetOrientKey(slot)] =
+            (IR.menuOrient == "HORIZONTAL") and "VERTICAL" or "HORIZONTAL"
+        dockMenuToSheetSlot(frame, slot)
     end
 end
 
@@ -1683,7 +1728,9 @@ end
 
 -- menuDock/mainDock name the corners being joined — what a drag picks by
 -- snapping — and orient decides whether the grid runs sideways or up/down.
-function IR.DockWindows(menuDock, relativeTo, mainDock, orient, movableID)
+-- movableID is the bar button a menu belongs to, sheetSlot the character sheet
+-- slot; either one lets a right-click flip it (see cycleMenuDirection).
+function IR.DockWindows(menuDock, relativeTo, mainDock, orient, movableID, sheetSlot)
     local f = getOrCreateMenu()
     local key = mainDock .. menuDock
     local dockInfo = getMenuDockInfo()
@@ -1713,6 +1760,7 @@ function IR.DockWindows(menuDock, relativeTo, mainDock, orient, movableID)
     IR.menuDock      = menuDock
     IR.menuOrient    = orient
     IR.menuMovable   = movableID
+    IR.menuSheetSlot = sheetSlot
     IR.menuOwner     = relativeTo
     IR.menuDockedTo  = relativeTo:GetName()
     IR.ReflectLock()
@@ -1871,7 +1919,7 @@ local function collectSlotEntries(slot, include)
             local _, _, equipSlot = IR.GetInfoByID(id)
             if equipSlot and IR.SlotInfo[slot][equipSlot] and id ~= skip
                 and IR.PlayerCanWear(slot, bag, bagSlot)
-                and (not d.hideTradables or IR.IsSoulbound(bag, bagSlot)) then
+                and (not d.hideTradables or not IR.IsTradable(bag, bagSlot)) then
                 -- Ammo stacks are interchangeable, so only the first of a kind
                 -- is listed; gear is listed per copy.
                 if slot ~= 0 or not alreadyInMenu(id) then
@@ -1981,7 +2029,8 @@ function IR.BuildMenu(id, include)
 
         btn.irBorder:Hide()
         if id == SET_BTN then
-            btn.irName:SetText(entry)
+            applySetNameStyle(btn)
+            btn.irName:SetText(d.showSetMenuNames and entry or "")
             local missing = IR.MissingItems(entry)
             if missing == 0 then
                 btn.irBorder:SetVertexColor(1, 0.1, 0.1); btn.irBorder:Show()
@@ -2163,16 +2212,21 @@ end
 -- ── Character sheet integration ──────────────────────────────────────────────
 
 -- Corner choice per slot mirrors the character sheet's own layout: the top and
--- bottom rows open downwards, the two side columns open outwards.
-local function dockMenuToSheetSlot(frame, slot)
+-- bottom rows open downwards, the two side columns open outwards. Which way the
+-- grid then runs starts out the same way and is the user's to flip, by
+-- right-clicking the menu's background while unlocked (cycleMenuDirection).
+-- Assigns the forward-declared local, so the flip above can reach it.
+function dockMenuToSheetSlot(frame, slot)
+    local flipped = getData().sheetMenuOrient
+    local orient  = type(flipped) == "table" and flipped[sheetOrientKey(slot)] or nil
     if slot == 0 or (slot >= 16 and slot <= 18) then
-        IR.DockWindows("TOPLEFT", frame, "BOTTOMLEFT", "VERTICAL")
+        IR.DockWindows("TOPLEFT", frame, "BOTTOMLEFT", orient or "VERTICAL", nil, slot)
     else
         local target = frame
         if slot == 14 and getData().trinketMenuMode and CharacterTrinket0Slot then
             target = CharacterTrinket0Slot
         end
-        IR.DockWindows("TOPLEFT", target, "TOPRIGHT", "HORIZONTAL")
+        IR.DockWindows("TOPLEFT", target, "TOPRIGHT", orient or "HORIZONTAL", nil, slot)
     end
     IR.BuildMenu(slot)
 end

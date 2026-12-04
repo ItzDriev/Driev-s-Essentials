@@ -1,6 +1,6 @@
 local addonName, addon = ...
 
-addon.version = "1.3.4"
+addon.version = "1.3.6"
 addon.title   = "Driev's Essentials"
 
 -- Public event bus for addons that don't use WeakAuras (TTK.lua uses
@@ -67,6 +67,7 @@ local defaults = {
         uiColors      = {},
         editParked    = {},   -- module labels parked (unticked) in the Edit Mode Modules list
         editOffscreen = false,-- let elements be dragged (mostly) past the screen edge
+        hideErrorFrame = true, -- keep UIErrorsFrame hidden (Extras > General, HideErrors.lua)
         -- settingsWinW/H (last dragged size) are absent until the user resizes;
         -- createMainFrame() falls back to a built-in default.
     },
@@ -699,9 +700,14 @@ function addon.RefreshAllModules()
     if addon.SwingTimer and addon.SwingTimer.applyAll then
         addon.SwingTimer.applyAll()
     end
+    if addon.GCD and addon.GCD.applyAll then
+        addon.GCD.applyAll()
+    end
     if addon.RaidFrames and addon.RaidFrames.applyAll then
         addon.RaidFrames.applyAll()
     end
+    if addon.Ticks and addon.Ticks.applyAll then addon.Ticks.applyAll() end
+    if addon.HideErrors and addon.HideErrors.apply then addon.HideErrors.apply() end
     if addon.Trinkets then
         if addon.Trinkets.applyVisibility    then addon.Trinkets.applyVisibility() end
         if addon.Trinkets.applyClickTrigger   then addon.Trinkets.applyClickTrigger() end
@@ -720,6 +726,9 @@ function addon.RefreshAllModules()
     if addon.Raid      and addon.Raid.refresh      then addon.Raid.refresh() end
     if addon.Minimap   and addon.Minimap.refresh   then addon.Minimap.refresh() end
     if addon.ActionBars and addon.ActionBars.refresh then addon.ActionBars.refresh() end
+    -- Restyles Blizzard's own player/target frames in place and can hand them
+    -- back, so a switch applies live — including turning it off.
+    if addon.Frames and addon.Frames.applyAll then addon.Frames.applyAll() end
     -- DataTexts bars are frames we own and rebuildAll re-derives them, so unlike the
     -- rest of Chat they can be re-applied live. Needed because settings.dataTexts is
     -- a sibling of settings.chat and isn't one of the subtrees promptReloadIfNeeded
@@ -1268,6 +1277,8 @@ SlashCmdList["DRIEVSETTINGS"] = function(msg)
 
     if cmd == "help" or cmd == "?" or cmd == "commands" then
         printSlashHelp()
+    elseif cmd == "editmode" then
+        if addon.EditMode then addon.EditMode.applyNow() end
     elseif cmd == "debug" then
         local sub = msg:lower():match("%S+%s+(%S*)") or ""
         if sub == "on" then

@@ -81,6 +81,7 @@ end
 local ready        = false
 local instanceType = nil   -- "none" | "party" | "raid" | "arena" | "pvp" | nil-if-not-ready
 local instanceName = nil
+local zoneName      = nil
 
 -- ── settle timer (frame OnUpdate — no C_Timer dependency) ─────────────────────
 -- Pushing validateAt forward on repeated events means the last event in a burst
@@ -108,6 +109,7 @@ local function settleTick()
 
     instanceType = iType or "none"
     instanceName = iName or ""
+    zoneName     = zone
     ready        = true
 
     dbg(format("READY  instanceType=|cff00ff00%s|r  instanceName=%s", instanceType, instanceName))
@@ -172,3 +174,6 @@ function State.isInRaidInstance() return ready and instanceType == "raid" end
 
 --- The validated instance type string, or nil when not ready.
 function State.getInstanceType()  return ready and instanceType or nil end
+
+--- The validated zone (real zone) text, or nil when not ready.
+function State.getZoneName()      return ready and zoneName or nil end

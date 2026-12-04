@@ -156,7 +156,19 @@ local function applyTabFont(cf)
     styleFontInstance(label)
 end
 
+-- Every chat window, including the temporary ones "New Whispers: New Tab" opens.
+-- Those are created on demand as ChatFrame11, 12, ... — past NUM_CHAT_WINDOWS,
+-- which is why counting to it left whisper tabs unstyled. CHAT_FRAMES is
+-- Blizzard's own list of every floating chat frame, temporary ones included.
 local function eachChatFrame(fn)
+    local names = _G.CHAT_FRAMES
+    if type(names) == "table" and #names > 0 then
+        for _, name in ipairs(names) do
+            local cf = _G[name]
+            if cf then fn(cf, cf:GetID()) end
+        end
+        return
+    end
     for i = 1, NUM_CHAT_WINDOWS or 10 do
         local cf = _G["ChatFrame" .. i]
         if cf then fn(cf, i) end
@@ -517,6 +529,9 @@ local function stripTabTextures(tab, name)
     end
 end
 
+-- How far an unselected whisper tab's name is darkened from the whisper colour.
+local WHISPER_TAB_DIM = 0.7
+
 -- An undocked window has no selection concept of its own, so it counts as
 -- selected — it's the only thing in its "dock".
 local function tabIsSelected(cf)
@@ -542,11 +557,53 @@ local function applyTabAppearance(cf)
 
     local label = tab.Text or _G[name .. "TabText"]
     if label then
+        local selected = tabIsSelected(cf)
+        -- Whisper tabs keep the whisper colour so they stand out from the rest.
+        -- Blizzard stores it on the tab from ChatTypeInfo and updates it when the
+        -- colour is changed in chat settings. Unselected, it's dimmed to match how
+        -- the other tabs step down.
+        local wc = tab.selectedColorTable
+        if wc then
+            local k = selected and 1 or WHISPER_TAB_DIM
+            label:SetTextColor(wc.r * k, wc.g * k, wc.b * k)
+            return
+        end
         local d = getData()
-        local c = tabIsSelected(cf)
+        local c = selected
             and (d.tabSelectedColor or { 1, 1, 1 })
             or  (d.tabColor or { 0.75, 0.75, 0.80 })
         label:SetTextColor(c[1], c[2], c[3])
+    end
+end
+
+-- A temporary (whisper) window's tab is built by hand in FCF_OpenTemporaryWindow
+-- rather than from the template alone: a speech-bubble icon in front of the
+-- name, the name pushed 10px right and left-justified to make room for it, and
+-- sizePadding to widen the tab to match. Flat, that reads as a stock Blizzard
+-- tab dropped into the strip, so it's put back to what every other tab has.
+-- Once per tab: Blizzard reuses a closed temporary window for the next whisper
+-- rather than rebuilding it.
+local levelledTabs = {}
+local function levelConversationTab(cf, tab)
+    if not tab.conversationIcon or levelledTabs[tab] then return end
+    levelledTabs[tab] = true
+
+    tab.conversationIcon:Hide()
+
+    -- Where ChatTabTemplate puts every other tab's name.
+    local label = tab.Text or _G[tab:GetName() .. "Text"]
+    if label and tab.leftTexture then
+        label:ClearAllPoints()
+        label:SetPoint("LEFT", tab.leftTexture, "RIGHT", 0, -5)
+        label:SetJustifyH("CENTER")
+    end
+
+    tab.sizePadding = 0
+    -- A docked tab is resized to the dock's shared width on its next pass; one
+    -- standing on its own is sized from its padding, so redo it here the way
+    -- Blizzard does on undock.
+    if not cf.isDocked and PanelTemplates_TabResize then
+        PanelTemplates_TabResize(tab, 0, nil, nil, nil, tab.textWidth)
     end
 end
 
@@ -555,29 +612,93 @@ local function flattenTab(cf)
     local tab  = name and _G[name .. "Tab"]
     if not tab then return end
     stripTabTextures(tab, name)
+    levelConversationTab(cf, tab)
     applyTabAppearance(cf)
 end
 
--- ── Combat log filter bar ───────────────────────────────────────────────────
--- The "My Actions" / "What happened to me" bar is Blizzard's
--- CombatLogQuickButtonFrame_Custom, and where it belongs depends on whether the
--- combat log is docked: under the dock's tab strip if it is, above the window if
--- it isn't. Blizzard only recomputes that from inside its own dock code, so
--- anything else that reflows the dock — rebuilding the window layout, renaming a
--- window, re-anchoring a docked chat — can leave it resolved against a stale
--- anchor and stranded over the log instead of above it.
+-- ── Combat log filter bar ───────────────────────────────────────────────
+-- The "My Actions" / "What happened to me?" bar is Blizzard's
+-- CombatLogQuickButtonFrame_Custom, and it belongs in exactly one place: filling
+-- the width of the combat log, directly under the tab strip. Blizzard gets there
+-- in two steps, and both are fragile enough that the bar ends up over the tab
+-- names, or stranded at the foot of the window, as soon as anything else moves a
+-- chat frame:
 --
--- Blizzard's own function is called rather than positioning the bar ourselves:
--- it's the one place that knows which of the two anchorings is right just now,
--- and hard-coding either would be wrong half the time.
+--   1. Blizzard_CombatLog anchors the bar BOTTOMLEFT/BOTTOMRIGHT to the log's
+--      top edge — once, in its OnLoad, and never again.
+--   2. Blizzard_CombatLog_AdjustCombatLogHeight (wrapped around FCF_DockUpdate)
+--      pushes a docked log's top down by the bar's height to make room for it.
+--      It finds the log's TOPLEFT by walking GetPoint(), and if there ISN'T one
+--      it silently reuses whatever the last point happened to be — so a log
+--      anchored only by its BOTTOMLEFT (which is how ChatDock re-applies a
+--      remembered rect) gets its TOPLEFT pinned to UIParent's BOTTOMLEFT,
+--      dragging the bar down to the bottom of the screen with it.
+--
+-- So rather than calling Blizzard's step 2 and hoping, both steps are re-derived
+-- here, entirely in RELATIVE anchors — which means the result also survives the
+-- log being moved or resized afterwards without being re-run. Leaving a real
+-- TOPLEFT point behind is what defuses Blizzard's own walk as well: it then finds
+-- the anchor set here and recomputes the identical offset.
+local COMBATLOG_BAR_HEIGHT = 24 -- Blizzard_CombatLog.xml, for a bar not yet sized
+
+local function combatLogFrame()
+    return _G.COMBATLOG or _G.ChatFrame2
+end
+
+-- The window the dock hangs off; every other docked frame is slaved to it.
+local function dockPrimary()
+    local dock = _G.GENERAL_CHAT_DOCK
+    return (dock and dock.primary) or _G.DEFAULT_CHAT_FRAME or _G.ChatFrame1
+end
+
 local fixingCombatLog = false
 local function updateCombatLogPosition()
     -- Re-entrancy guard: this runs from refresh(), which is itself hooked to
-    -- FCF_DockUpdate, and Blizzard's function pokes the dock.
+    -- FCF_DockUpdate, and the anchoring below pokes frames Blizzard watches.
     if fixingCombatLog then return end
-    if not (FCF_UpdateCombatLogPosition and _G.CombatLogQuickButtonFrame_Custom) then return end
+
+    local cl  = combatLogFrame()
+    local bar = _G.CombatLogQuickButtonFrame_Custom
+    if not (cl and bar) then return end
+
     fixingCombatLog = true
-    pcall(FCF_UpdateCombatLogPosition)
+
+    local height = bar:GetHeight()
+    if not height or height <= 0 then height = COMBATLOG_BAR_HEIGHT end
+
+    -- Step 2 first: a docked log is slaved to the dock's primary window, less the
+    -- strip of height the bar needs at the top. All four edges are restated rather
+    -- than only the top, because whatever left the frame in a bad state may have
+    -- dropped the other points entirely.
+    local primary = dockPrimary()
+    if cl.isDocked and primary and primary ~= cl then
+        cl:ClearAllPoints()
+        cl:SetPoint("TOPLEFT",     primary, "TOPLEFT",     0, -height)
+        cl:SetPoint("BOTTOMRIGHT", primary, "BOTTOMRIGHT", 0, 0)
+    end
+
+    -- Step 1: the bar fills that reserved strip — immediately above the log's
+    -- text, below the tabs. Undocked, the same anchor puts it under the window's
+    -- own tab, which is where it already belonged.
+    local scrollBarWidth = (cl.ScrollBar and cl.ScrollBar:GetWidth()) or 0
+    bar:ClearAllPoints()
+    bar:SetPoint("BOTTOMLEFT",  cl, "TOPLEFT",  0, 0)
+    bar:SetPoint("BOTTOMRIGHT", cl, "TOPRIGHT", scrollBarWidth, 0)
+
+    -- The log's background keeps room for the bar, and its tab hangs off the
+    -- background's top edge, so both have to be told the reserved height.
+    if FloatingChatFrame_UpdateBackgroundAnchors then
+        pcall(FloatingChatFrame_UpdateBackgroundAnchors, cl)
+        -- That helper also restamps Blizzard's clamp insets, which is exactly what
+        -- the free-movement setting exists to remove.
+        if isReady() then
+            local d = getData()
+            if d.enabled ~= false and d.freeMovement ~= false then
+                applyFreeMovement(cl)
+            end
+        end
+    end
+
     fixingCombatLog = false
 end
 
@@ -1157,11 +1278,14 @@ local function hookAddMessage(cf)
         if type(msg) == "string" and isReady() then
             local d = getData()
             -- Skip blanks, and never decorate a line twice: history replays re-add lines
-            -- that already carry an arrow and/or a linkified URL.
+            -- that already carry an arrow, a timestamp and/or a linkified URL — as
+            -- does a reused whisper window, copying its lines over from the source
+            -- frame.
             if d.enabled ~= false
                and not msg:match("^%s*$")
                and not msg:find("|H" .. LINK_PREFIX .. ":", 1, true)
-               and not msg:find("|H" .. URL_LINK_PREFIX .. ":", 1, true) then
+               and not msg:find("|H" .. URL_LINK_PREFIX .. ":", 1, true)
+               and msg:sub(1, #STAMP_COLOR + 1) ~= STAMP_COLOR .. "[" then
 
                 -- Capture the raw line (pre-decoration) for the copy window.
                 if d.copyButton ~= false then pushCopyLog(self, msg) end
@@ -1313,6 +1437,48 @@ local function hookFrame(cf, i)
     end
 end
 
+-- Every route by which the filter bar can end up in the wrong place, funnelled
+-- back through updateCombatLogPosition. Deliberately NOT refresh(): these fire on
+-- every tab click and drag frame, and only the bar needs re-deriving.
+--
+-- Blizzard_CombatLog is LoadOnDemand, so at PLAYER_LOGIN none of its globals
+-- necessarily exist yet — hence hooking again from ADDON_LOADED. That second pass
+-- also settles hook order: the addon REPLACES FCF_DockUpdate with a wrapper
+-- calling Blizzard_CombatLog_AdjustCombatLogHeight, and a hooksecurefunc placed
+-- after that replacement is the only one guaranteed to run last.
+local combatLogHooked = {}
+local function combatLogAddOnLoaded()
+    local loaded = (C_AddOns and C_AddOns.IsAddOnLoaded) or _G.IsAddOnLoaded
+    return loaded ~= nil and loaded("Blizzard_CombatLog") and true or false
+end
+
+local function hookCombatLogBar()
+    -- `key` separates the two passes over the same global (see FCF_DockUpdate
+    -- below); everything else is keyed by its own name and hooked once.
+    local function hook(name, key)
+        key = key or name
+        if combatLogHooked[key] or not _G[name] then return end
+        combatLogHooked[key] = true
+        hooksecurefunc(name, updateCombatLogPosition)
+    end
+
+    -- Undocking doesn't route through FCF_DockUpdate at all, so it needs its own.
+    hook("FCF_UnDockFrame")
+    hook("FCF_DockFrame")
+    -- Rebuilding the quick buttons can change the bar's height, and the height is
+    -- what the log's top offset is derived from.
+    hook("Blizzard_CombatLog_Update_QuickButtons")
+
+    if combatLogAddOnLoaded() then
+        -- FCF_DockUpdate is hooked to refresh() during init, which can be before
+        -- Blizzard_CombatLog REPLACES the global with its own wrapper around
+        -- Blizzard_CombatLog_AdjustCombatLogHeight — putting Blizzard's version
+        -- after ours. A second hook, placed once the addon is definitely in, is
+        -- the one guaranteed to run last.
+        hook("FCF_DockUpdate", "FCF_DockUpdate:postCombatLog")
+    end
+end
+
 local function init()
     hookItemRef()
     refresh()
@@ -1368,16 +1534,27 @@ local function init()
     if FCF_SetChatWindowFontSize then
         hooksecurefunc("FCF_SetChatWindowFontSize", function() refresh() end)
     end
+    hookCombatLogBar()
 end
 
 local f = CreateFrame("Frame")
 f:RegisterEvent("PLAYER_LOGIN")
 f:RegisterEvent("UPDATE_FLOATING_CHAT_WINDOWS")
 f:RegisterEvent("PLAYER_REGEN_ENABLED")
-f:SetScript("OnEvent", function(_, event)
+-- Blizzard_CombatLog is LoadOnDemand: the filter bar and the FCF_DockUpdate
+-- wrapper that positions it only exist once the player opens the combat log.
+f:RegisterEvent("ADDON_LOADED")
+f:SetScript("OnEvent", function(_, event, arg1)
     if event == "PLAYER_LOGIN" then
         init()
         f:UnregisterEvent("PLAYER_LOGIN")
+    elseif event == "ADDON_LOADED" then
+        if arg1 == "Blizzard_CombatLog" then
+            f:UnregisterEvent("ADDON_LOADED")
+            hookCombatLogBar()
+            -- Its OnLoad has just re-anchored the bar to Blizzard's own layout.
+            updateCombatLogPosition()
+        end
     elseif event == "PLAYER_REGEN_ENABLED" then
         -- Only the CVar can be deferred; the rest of refresh() already ran.
         if pendingStyle then applyChatStyle() end

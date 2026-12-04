@@ -51,6 +51,16 @@ local function threatData()
     return t.threat
 end
 
+-- Same shape as threatData: the two sub-tables the page writes into are ensured
+-- here so no accessor below has to.
+local function armorData()
+    local t = npData()
+    t.armor = t.armor or {}
+    t.armor.colors    = t.armor.colors or {}
+    t.armor.baseArmor = t.armor.baseArmor or {}
+    return t.armor
+end
+
 local function targetData()
     local t = npData()
     t.target = t.target or {}
@@ -425,6 +435,15 @@ local TOT_COLOR_MODES = {
     { value = "custom", label = "The colour below" },
 }
 
+-- The two unit tabs, plus everything. Named for the tabs rather than for
+-- "players" and "NPCs" because that is the split every other per-unit-type
+-- setting in here is filed under, friendlies included.
+local TOT_UNIT_FILTERS = {
+    { value = "all",    label = "Every nameplate"  },
+    { value = "player", label = "Enemy Player only" },
+    { value = "npc",    label = "Enemy NPC only"    },
+}
+
 -- Only the two bottom corners: the element sits below the plate by design, and
 -- the name is pinned by whichever end is nearest so it grows inwards.
 local TOT_ANCHORS = {
@@ -439,6 +458,124 @@ local TOT_BAR_PLACEMENTS = {
     { value = "above", label = "Above the name" },
 }
 
+-- The keys this line's font used before it was a block, handed to Adopt wherever
+-- the block is reached for. One copy, because the general block and each unit
+-- type's own copy of it are the same shape and have to upgrade the same way.
+local TOT_FONT_LEGACY = { size = "totSize", outline = "totOutline", x = "totX", y = "totY" }
+
+-- One definition of the target-of-target controls, laid out on the General tab
+-- and again on each unit tab. `ctx.blk()` hands back the table they read and
+-- write — the general block on the General tab, that unit type's own copy of it
+-- on a unit tab — so the two pages cannot drift into offering different settings.
+--
+-- Only the General tab gets the unit filter and the test button. The filter is
+-- the general block's answer to "which unit types get this at all", which a type
+-- holding its own block has already answered with its own enable switch; and one
+-- test button, on the page that is always there, covers both.
+local function totControls(form, ctx)
+    local blk = ctx.blk
+
+    -- The swatch mutates its table in place, so this hands back the live one — and
+    -- materialises it on the block being edited rather than reaching for the general
+    -- block's, which would edit that one through the override.
+    local function swatch(key, cr, cg, cb)
+        return function()
+            local t = blk()
+            if type(t[key]) ~= "table" then t[key] = { cr, cg, cb } end
+            return t[key]
+        end
+    end
+
+    form:check("Show each unit's current target",
+        function() return blk().totEnabled end,
+        function(v) blk().totEnabled = v end, nil,
+        "There is no event for a mob changing target, so this is read ten times a second per plate. It costs nothing while it is switched off.")
+    if ctx.general then
+        form:dropdown("Show it on", TOT_UNIT_FILTERS,
+            function() return blk().totUnits or "all" end,
+            function(v) blk().totUnits = v end, 170,
+            "Narrows the line to one of the two unit types — \"which of these is on the healer\" is usually a question about the mobs, and \"who is that one swinging at\" a question about the players.\n\nThese are the same two the tabs are named for, so a friendly player counts as Enemy Player and a friendly NPC as Enemy NPC, the way every other per-unit-type setting in here works. A unit type given settings of its own on its own tab ignores this and answers with its own switch above. The test button ignores it too, so you can still style the line against whatever is on screen.")
+    end
+    form:check("Target of target uses its own font",
+        function() return blk().totFontEnabled end,
+        function(v) blk().totFontEnabled = v end, nil,
+        "A picker with its box unticked is ignored, and keeps whatever you left it on for next time.")
+    -- The tick box above governs the face alone, so this block is passed no
+    -- fallback of its own: everything but the typeface is this line's whether the
+    -- box is on or off.
+    fontBlock(form, "Target of target",
+        function() return addon.Font.Adopt(blk(), "totFont", TOT_FONT_LEGACY) end,
+        genFont, {
+        sizeMin = 6, sizeMax = 32,
+        -- No colour row: "Colour by" below is this line's colour setting, and a
+        -- second one in the block would be two controls fighting over one string.
+        skipColor = true,
+        outlineDesc = "Its own, not the general one: this line sits over the world rather than on a coloured bar, so what it takes to stay readable is a different question.",
+        offsetDesc = "Nudges in screen directions rather than mirrored ones: +X is right on both sides. Applied to the corner the name hangs off rather than to the text, so it keeps growing the same way wherever you put it.",
+    })
+    form:stepper("Opacity", 10, 100,
+        function() return blk().totAlpha end,
+        function(v) blk().totAlpha = v end, "%", 5,
+        "Fades the name only — the bar keeps its own. It's on top of whatever the plate is already at, so a faded nameplate still takes this with it.")
+    form:dropdown("Corner", TOT_ANCHORS,
+        function() return blk().totAnchor or "bottomRight" end,
+        function(v) blk().totAnchor = v end, 170)
+    form:dropdown("Colour by", TOT_COLOR_MODES,
+        function() return blk().totColorMode or "class" end,
+        function(v) blk().totColorMode = v end, 170,
+        "One of them, never a mix. Class colour is the one that says a person is being hit rather than another NPC, before you've read the name; health is the one that says how hurt it is. Anything without a class colour to take — which is most targets — falls back to the custom colour below.")
+    form:note("\"Draining across the name\" turns the name itself into the bar: it greys out from the right as health is lost, and what's left of it carries the green-to-red colour for whatever is left. The cut lands wherever the health does, mid-letter included — it isn't stepping a letter at a time.")
+    form:color("Custom colour", swatch("totColor", 0.80, 0.80, 0.80),
+        "Used outright in Custom, and as the fallback in Class for everything that isn't a player.")
+    form:color("Health colour at full", swatch("totRampFull", 0.00, 1.00, 0.00),
+        "The top of the ramp, used by whichever of the name and the bar you've set to health.")
+    form:color("Health colour at half", swatch("totRampMid", 1.00, 1.00, 0.00),
+        "The ramp fades to this on the way down and off it on the way to empty. It exists because a straight green-to-red fade spends the middle of its range in a muddy olive — set this to the halfway blend of the other two and you get that single fade back.")
+    form:color("Health colour at empty", swatch("totRampEmpty", 1.00, 0.00, 0.00),
+        "The bottom of the ramp.")
+    form:color("Drained colour", swatch("totSpentColor", 0.35, 0.35, 0.35),
+        "What the spent part of the name is left wearing in the draining mode. Dim rather than invisible out of the box — it's still a name, and half of one is no use — but it's yours to take as far as you like.")
+    form:note("The three health colours drive the name and the bar both, wherever either of them is set to colour by health, so the two can't drift apart into different-looking ramps.")
+    form:note("The name is pinned by whichever of its ends is nearest the corner you pick — the right end on the right, the left end on the left — so it grows inwards along the plate and stays flush with that corner however long it is. The nudges move the corner rather than the text, so it keeps growing the same way wherever you put it, and +X is rightwards on both sides. It sits below the cast bar where there is one, so a cast never slides out over it.")
+
+    form:check("Show a health bar for it too",
+        function() return blk().totBarEnabled end,
+        function(v) blk().totBarEnabled = v end, nil,
+        "How hurt whatever it's hitting is.")
+    form:check("Colour the bar by how much health is left",
+        function() return blk().totBarGradient ~= false end,
+        function(v) blk().totBarGradient = v end, nil,
+        "Green at full, yellow at half, red at empty — the ramp every health bar in the game uses, so it reads without being learned. Untick it and the bar takes the name's colour instead, which is what ties the two together as one element.")
+    form:media("Bar texture", "statusbar", "Blizzard",
+        function() return blk().totBarTexture end,
+        function(v) blk().totBarTexture = v end)
+    form:stepper("Bar height", 1, 20,
+        function() return blk().totBarHeight end,
+        function(v) blk().totBarHeight = v end, "px")
+    form:stepper("Bar width", 0, 400,
+        function() return blk().totBarWidth end,
+        function(v) blk().totBarWidth = v end, "px", 5)
+    form:dropdown("Bar sits", TOT_BAR_PLACEMENTS,
+        function() return blk().totBarPlacement or "below" end,
+        function(v) blk().totBarPlacement = v end, 150)
+    form:stepper("Bar nudge X", -150, 150,
+        function() return blk().totBarX end,
+        function(v) blk().totBarX = v end, "px")
+    form:stepper("Bar nudge Y", -150, 150,
+        function() return blk().totBarY end,
+        function(v) blk().totBarY = v end, "px")
+    form:note("A bar width of 0 makes the bar exactly as wide as the name, re-measured as the name changes — so it reads as part of the name rather than as its own element. Any other value is a fixed width. Either way the bar's outer end lines up with the name's, on whichever corner you've put them.")
+    form:note("The bar hangs off the same corner as the name rather than off the name itself, so the two nudge pairs move them separately — nudging the name leaves the bar where it is. Above/below decides which side of the name's resting line the bar starts on; once you've moved either of them, that's where it began rather than where they've ended up.")
+    form:note("Health for anything outside your group is reported as a percentage rather than in hit points, which is why this is a bar and never a number — the fraction is the part that's true either way.")
+
+    if ctx.general then
+        form:button("Test it for 20 seconds", function()
+            local NP = addon.Nameplates
+            if NP and NP.TestTargetOfTarget then NP.TestTargetOfTarget() end
+        end, "Puts the name and its bar on every nameplate around you for twenty seconds, reading \"testmode\", with the health draining from full to empty so the whole colour ramp goes past. It ignores every switch above — a unit type's own included — so it shows you something whether or not you've turned them on yet, and it keeps running with this window closed, which is the only way to see where this sits while you're actually playing.")
+    end
+end
+
 -- Wraps a content function — a run of `form:` calls and nothing else — in the
 -- scrolling panel every tab uses. Splitting the two apart is what lets the
 -- Search tab replay those same calls against a recorder to learn what settings
@@ -451,7 +588,12 @@ local function formPanel(parent, fill)
     return shell
 end
 
-local function generalContent(form)
+-- ── General ──────────────────────────────────────────────────────────────────
+-- Five pages of one tab, split by what a setting IS rather than by what it
+-- touches. The fonts are ten rows apiece and were burying the handful of
+-- settings either side of them; the icons were a tab of their own, on a module
+-- bar that had no room left for one.
+local function appearanceContent(form)
     form:header("Nameplates",
         "Replaces Blizzard's nameplates with this addon's own, the way Plater does: the game keeps handling positioning and click-targeting, everything drawn on top is ours.")
 
@@ -460,57 +602,13 @@ local function generalContent(form)
         function(v) npData().enabled = v end,
         function() apply(); UI.RefreshTabDots() end)
 
-    form:header("Appearance", "Shared by every nameplate. Textures and fonts come from LibSharedMedia, so anything a media pack you have installed adds shows up here automatically.")
+    form:header("Appearance", "Shared by every nameplate. Bar textures come from LibSharedMedia, so anything a media pack you have installed adds shows up here automatically.")
     form:media("Health bar texture", "statusbar", "Blizzard",
         function() return gen().texture end,
         function(v) gen().texture = v end)
     form:media("Cast bar texture", "statusbar", "Blizzard",
         function() return gen().castTexture end,
         function(v) gen().castTexture = v end)
-    local PLATE_COLOR_NOTE =
-        "Paints the text this colour. Left unticked it keeps whatever colour it "
-        .. "already had — and a class-coloured name keeps its class colour either "
-        .. "way, since that is decided per unit rather than here."
-    fontBlock(form, nil, genFont, nil, {
-        sizeMin = 6, sizeMax = 24,
-        colorDesc = PLATE_COLOR_NOTE,
-        offsetDesc = "Nudges every string on a plate that hasn't been given an offset of its own. Each unit type's own name and health-text nudges are added on top of this.",
-    })
-
-    form:header("Per-text fonts", "Each of these can be given a font of its own instead of the one above. Anything you leave alone still comes from the general settings, so a typeface on its own doesn't drag the size and outline with it.")
-    -- Checkbox plus block rather than a "same as general" entry in the font list:
-    -- that list is LibSharedMedia's, every entry renders itself in the font it
-    -- names, and a sentinel row would have nothing to render with.
-    local PER_TEXT_FONT_NOTE =
-        "A block with its box unticked is ignored, and keeps whatever you left it on for next time."
-    form:check("Name uses its own font",
-        function() return gen().nameFontEnabled end,
-        function(v) gen().nameFontEnabled = v end, nil, PER_TEXT_FONT_NOTE)
-    fontBlock(form, "Name", function() return elementFont("nameFont") end, genFont,
-        { sizeMin = 6, sizeMax = 24, fontDesc = PER_TEXT_FONT_NOTE,
-          colorDesc = PLATE_COLOR_NOTE })
-    form:check("Health text uses its own font",
-        function() return gen().healthFontEnabled end,
-        function(v) gen().healthFontEnabled = v end, nil, PER_TEXT_FONT_NOTE)
-    fontBlock(form, "Health text", function() return elementFont("healthFont") end, genFont,
-        { sizeMin = 6, sizeMax = 24, fontDesc = PER_TEXT_FONT_NOTE,
-          colorDesc = PLATE_COLOR_NOTE })
-    form:check("Level text uses its own font",
-        function() return gen().levelFontEnabled end,
-        function(v) gen().levelFontEnabled = v end, nil, PER_TEXT_FONT_NOTE)
-    fontBlock(form, "Level", function() return elementFont("levelFont") end, genFont,
-        { sizeMin = 6, sizeMax = 24, fontDesc = PER_TEXT_FONT_NOTE,
-          colorDesc = PLATE_COLOR_NOTE })
-    form:check("Guild name uses its own font",
-        function() return gen().guildFontEnabled end,
-        function(v) gen().guildFontEnabled = v end, nil, PER_TEXT_FONT_NOTE)
-    fontBlock(form, "Guild name", function() return elementFont("guildFont") end, genFont,
-        { sizeMin = 6, sizeMax = 24, fontDesc = PER_TEXT_FONT_NOTE,
-          colorDesc = PLATE_COLOR_NOTE })
-    form:stepper("Border thickness", 0, 5,
-        function() return gen().borderSize end,
-        function(v) gen().borderSize = v end, "px")
-    form:color("Border color", function() gen().borderColor = gen().borderColor or { 0, 0, 0 }; return gen().borderColor end)
     form:color("Background color", function() gen().bgColor = gen().bgColor or { 0.08, 0.08, 0.10 }; return gen().bgColor end)
     form:stepper("Background opacity", 0, 100,
         function() return gen().bgAlpha end,
@@ -521,6 +619,12 @@ local function generalContent(form)
     form:stepper("Nameplate opacity", 20, 100,
         function() return gen().alpha end,
         function(v) gen().alpha = v end, "%", 5)
+
+    form:header("Border", "The outline drawn around every health bar. The one the Target tab can put around the plate you have targeted is a separate setting, on that tab.")
+    form:stepper("Border thickness", 0, 5,
+        function() return gen().borderSize end,
+        function(v) gen().borderSize = v end, "px")
+    form:color("Border color", function() gen().borderColor = gen().borderColor or { 0, 0, 0 }; return gen().borderColor end)
 
     form:header("Fade bystanders", "Dims everything that isn't actually fighting you or your group, so the pull you're in stands out from whatever else is going on around it. Your current target is never dimmed.")
     form:check("Fade nameplates not in combat with me",
@@ -538,104 +642,110 @@ local function generalContent(form)
     form:stepper("Highlight opacity", 0, 100,
         function() return gen().hoverAlpha end,
         function(v) gen().hoverAlpha = v end, "%", 5)
+end
 
+-- One header per kind of text, rather than the shared block and then a single
+-- run of everything else: each block is ten rows, so the four of them read as
+-- one undifferentiated wall unless the thing each is about is named above it.
+local function fontsContent(form)
+    form:header("All text",
+        "The font every string on a plate uses unless it has been given one of its own below. Fonts come from LibSharedMedia, so anything a media pack you have installed adds shows up here automatically.")
+    local PLATE_COLOR_NOTE =
+        "Paints the text this colour. Left unticked it keeps whatever colour it "
+        .. "already had — and a class-coloured name keeps its class colour either "
+        .. "way, since that is decided per unit rather than here."
+    fontBlock(form, nil, genFont, nil, {
+        sizeMin = 6, sizeMax = 24,
+        colorDesc = PLATE_COLOR_NOTE,
+        offsetDesc = "Nudges every string on a plate that hasn't been given an offset of its own. Each unit type's own name and health-text nudges are added on top of this.",
+    })
+
+    -- Checkbox plus block rather than a "same as general" entry in the font list:
+    -- that list is LibSharedMedia's, every entry renders itself in the font it
+    -- names, and a sentinel row would have nothing to render with.
+    local PER_TEXT_FONT_NOTE =
+        "A block with its box unticked is ignored, and keeps whatever you left it on for next time."
+    form:note("Each of the four below can be given a font of its own instead of the one above. Anything you leave alone still comes from that one, so a typeface on its own doesn't drag the size and outline with it.")
+
+    form:header("Name",
+        "The unit's name, wherever the tab for its unit type has placed it.")
+    form:check("Name uses its own font",
+        function() return gen().nameFontEnabled end,
+        function(v) gen().nameFontEnabled = v end, nil, PER_TEXT_FONT_NOTE)
+    fontBlock(form, "Name", function() return elementFont("nameFont") end, genFont,
+        { sizeMin = 6, sizeMax = 24, fontDesc = PER_TEXT_FONT_NOTE,
+          colorDesc = PLATE_COLOR_NOTE })
+
+    form:header("Health text",
+        "The number on the bar, in whichever of the formats the unit type's own tab is set to.")
+    form:check("Health text uses its own font",
+        function() return gen().healthFontEnabled end,
+        function(v) gen().healthFontEnabled = v end, nil, PER_TEXT_FONT_NOTE)
+    fontBlock(form, "Health text", function() return elementFont("healthFont") end, genFont,
+        { sizeMin = 6, sizeMax = 24, fontDesc = PER_TEXT_FONT_NOTE,
+          colorDesc = PLATE_COLOR_NOTE })
+
+    form:header("Level",
+        "The level beside the name, and the \"+\" that stands in for it on anything too far above you for the game to state one.")
+    form:check("Level text uses its own font",
+        function() return gen().levelFontEnabled end,
+        function(v) gen().levelFontEnabled = v end, nil, PER_TEXT_FONT_NOTE)
+    fontBlock(form, "Level", function() return elementFont("levelFont") end, genFont,
+        { sizeMin = 6, sizeMax = 24, fontDesc = PER_TEXT_FONT_NOTE,
+          colorDesc = PLATE_COLOR_NOTE })
+
+    form:header("Guild name",
+        "The <Guild> line under an enemy player's name, where the Enemy Player tab has it switched on.")
+    form:check("Guild name uses its own font",
+        function() return gen().guildFontEnabled end,
+        function(v) gen().guildFontEnabled = v end, nil, PER_TEXT_FONT_NOTE)
+    fontBlock(form, "Guild name", function() return elementFont("guildFont") end, genFont,
+        { sizeMin = 6, sizeMax = 24, fontDesc = PER_TEXT_FONT_NOTE,
+          colorDesc = PLATE_COLOR_NOTE })
+
+    form:header("Cast bar spell name",
+        "What the unit is casting, written along its cast bar. Left unticked this text is sized to the height of that bar and takes everything else from the font above; ticking the box hands the size to the block as well, so a bar-sized name is what you give up for a font of its own.")
+    form:check("Cast bar spell name uses its own font",
+        function() return gen().castFontEnabled end,
+        function(v) gen().castFontEnabled = v end, nil, PER_TEXT_FONT_NOTE)
+    fontBlock(form, "Spell name", function() return elementFont("castFont") end, genFont,
+        { sizeMin = 6, sizeMax = 24, fontDesc = PER_TEXT_FONT_NOTE,
+          colorDesc = PLATE_COLOR_NOTE })
+
+    form:header("Interrupt flash",
+        "The word across the cast bar of a cast that was kicked, for as long as the flash lasts. Sized to the bar the same way the spell name is, and the same trade applies. The bar's own colour during the flash is a separate setting, on each unit type's Cast Bar page.")
+    form:check("Interrupt flash uses its own font",
+        function() return gen().castInterruptFontEnabled end,
+        function(v) gen().castInterruptFontEnabled = v end, nil, PER_TEXT_FONT_NOTE)
+    fontBlock(form, "Interrupt flash", function() return elementFont("castInterruptFont") end, genFont,
+        { sizeMin = 6, sizeMax = 24, fontDesc = PER_TEXT_FONT_NOTE,
+          colorDesc = PLATE_COLOR_NOTE })
+end
+
+local function totContent(form)
     form:header("Target of target",
         "Writes whoever a unit is currently swinging at under the bottom right corner of its plate — on every nameplate, not just the one you have targeted, since \"which of these is on the healer\" is a question about the mobs you aren't looking at.")
-    form:check("Show each unit's current target",
-        function() return gen().totEnabled end,
-        function(v) gen().totEnabled = v end, nil,
-        "There is no event for a mob changing target, so this is read ten times a second per plate. It costs nothing while it is switched off.")
-    form:check("Target of target uses its own font",
-        function() return gen().totFontEnabled end,
-        function(v) gen().totFontEnabled = v end, nil,
-        "A picker with its box unticked is ignored, and keeps whatever you left it on for next time.")
-    -- The tick box above governs the face alone, so this block is passed no
-    -- fallback of its own: everything but the typeface is this line's whether the
-    -- box is on or off.
-    fontBlock(form, "Target of target",
-        function()
-            return elementFont("totFont",
-                { size = "totSize", outline = "totOutline", x = "totX", y = "totY" })
-        end, genFont, {
-        sizeMin = 6, sizeMax = 32,
-        -- No colour row: "Colour by" below is this line's colour setting, and a
-        -- second one in the block would be two controls fighting over one string.
-        skipColor = true,
-        outlineDesc = "Its own, not the general one: this line sits over the world rather than on a coloured bar, so what it takes to stay readable is a different question.",
-        offsetDesc = "Nudges in screen directions rather than mirrored ones: +X is right on both sides. Applied to the corner the name hangs off rather than to the text, so it keeps growing the same way wherever you put it.",
-    })
-    form:stepper("Opacity", 10, 100,
-        function() return gen().totAlpha end,
-        function(v) gen().totAlpha = v end, "%", 5,
-        "Fades the name only — the bar keeps its own. It's on top of whatever the plate is already at, so a faded nameplate still takes this with it.")
-    form:dropdown("Corner", TOT_ANCHORS,
-        function() return gen().totAnchor or "bottomRight" end,
-        function(v) gen().totAnchor = v end, 170)
-    form:dropdown("Colour by", TOT_COLOR_MODES,
-        function() return gen().totColorMode or "class" end,
-        function(v) gen().totColorMode = v end, 170,
-        "One of them, never a mix. Class colour is the one that says a person is being hit rather than another NPC, before you've read the name; health is the one that says how hurt it is. Anything without a class colour to take — which is most targets — falls back to the custom colour below.")
-    form:note("\"Draining across the name\" turns the name itself into the bar: it greys out from the right as health is lost, and what's left of it carries the green-to-red colour for whatever is left. The cut lands wherever the health does, mid-letter included — it isn't stepping a letter at a time.")
-    form:color("Custom colour", function()
-        gen().totColor = gen().totColor or { 0.80, 0.80, 0.80 }; return gen().totColor
-    end, "Used outright in Custom, and as the fallback in Class for everything that isn't a player.")
-    form:color("Health colour at full", function()
-        gen().totRampFull = gen().totRampFull or { 0.00, 1.00, 0.00 }; return gen().totRampFull
-    end, "The top of the ramp, used by whichever of the name and the bar you've set to health.")
-    form:color("Health colour at half", function()
-        gen().totRampMid = gen().totRampMid or { 1.00, 1.00, 0.00 }; return gen().totRampMid
-    end, "The ramp fades to this on the way down and off it on the way to empty. It exists because a straight green-to-red fade spends the middle of its range in a muddy olive — set this to the halfway blend of the other two and you get that single fade back.")
-    form:color("Health colour at empty", function()
-        gen().totRampEmpty = gen().totRampEmpty or { 1.00, 0.00, 0.00 }; return gen().totRampEmpty
-    end, "The bottom of the ramp.")
-    form:color("Drained colour", function()
-        gen().totSpentColor = gen().totSpentColor or { 0.35, 0.35, 0.35 }; return gen().totSpentColor
-    end, "What the spent part of the name is left wearing in the draining mode. Dim rather than invisible out of the box — it's still a name, and half of one is no use — but it's yours to take as far as you like.")
-    form:note("The three health colours drive the name and the bar both, wherever either of them is set to colour by health, so the two can't drift apart into different-looking ramps.")
-    form:note("The name is pinned by whichever of its ends is nearest the corner you pick — the right end on the right, the left end on the left — so it grows inwards along the plate and stays flush with that corner however long it is. The nudges move the corner rather than the text, so it keeps growing the same way wherever you put it, and +X is rightwards on both sides. It sits below the cast bar where there is one, so a cast never slides out over it.")
+    totControls(form, { blk = gen, general = true })
+end
 
-    form:check("Show a health bar for it too",
-        function() return gen().totBarEnabled end,
-        function(v) gen().totBarEnabled = v end, nil,
-        "How hurt whatever it's hitting is.")
-    form:check("Colour the bar by how much health is left",
-        function() return gen().totBarGradient ~= false end,
-        function(v) gen().totBarGradient = v end, nil,
-        "Green at full, yellow at half, red at empty — the ramp every health bar in the game uses, so it reads without being learned. Untick it and the bar takes the name's colour instead, which is what ties the two together as one element.")
-    form:media("Bar texture", "statusbar", "Blizzard",
-        function() return gen().totBarTexture end,
-        function(v) gen().totBarTexture = v end)
-    form:stepper("Bar height", 1, 20,
-        function() return gen().totBarHeight end,
-        function(v) gen().totBarHeight = v end, "px")
-    form:stepper("Bar width", 0, 400,
-        function() return gen().totBarWidth end,
-        function(v) gen().totBarWidth = v end, "px", 5)
-    form:dropdown("Bar sits", TOT_BAR_PLACEMENTS,
-        function() return gen().totBarPlacement or "below" end,
-        function(v) gen().totBarPlacement = v end, 150)
-    form:stepper("Bar nudge X", -150, 150,
-        function() return gen().totBarX end,
-        function(v) gen().totBarX = v end, "px")
-    form:stepper("Bar nudge Y", -150, 150,
-        function() return gen().totBarY end,
-        function(v) gen().totBarY = v end, "px")
-    form:note("A bar width of 0 makes the bar exactly as wide as the name, re-measured as the name changes — so it reads as part of the name rather than as its own element. Any other value is a fixed width. Either way the bar's outer end lines up with the name's, on whichever corner you've put them.")
-    form:note("The bar hangs off the same corner as the name rather than off the name itself, so the two nudge pairs move them separately — nudging the name leaves the bar where it is. Above/below decides which side of the name's resting line the bar starts on; once you've moved either of them, that's where it began rather than where they've ended up.")
-    form:note("Health for anything outside your group is reported as a percentage rather than in hit points, which is why this is a bar and never a number — the fraction is the part that's true either way.")
-
-    form:button("Test it for 20 seconds", function()
-        local NP = addon.Nameplates
-        if NP and NP.TestTargetOfTarget then NP.TestTargetOfTarget() end
-    end, "Puts the name and its bar on every nameplate around you for twenty seconds, reading \"testmode\", with the health draining from full to empty so the whole colour ramp goes past. It ignores the two switches above, so it shows you something whether or not you've turned them on yet, and it keeps running with this window closed — which is the only way to see where this sits while you're actually playing.")
-
+local function engineContent(form)
     form:header("Engine", "These drive Blizzard's own nameplate CVars. The game refuses CVar changes during combat, so anything changed mid-fight is applied the moment you drop out of it.")
     form:check("Show enemy nameplates",
         function() return gen().showEnemies end,
         function(v) gen().showEnemies = v end)
-    form:check("Show friendly nameplates",
-        function() return gen().showFriends end,
-        function(v) gen().showFriends = v end)
+    form:check("Show friendly player nameplates",
+        function() return gen().showFriendlyPlayers end,
+        function(v) gen().showFriendlyPlayers = v end, nil,
+        "Drawn with the Enemy Player layout. Players you can't attack are name-only by default — untick \"Show only their name\" on the Enemy Player tab for the full bar.")
+    form:check("Show friendly NPC nameplates",
+        function() return gen().showFriendlyNPCs end,
+        function(v) gen().showFriendlyNPCs = v end, nil,
+        "Drawn with the Enemy NPC layout. NPCs you can't attack are name-only by default — untick \"For NPCs I can't attack\" on the Enemy NPC tab for the full bar.")
+    form:check("Click through friendly nameplates",
+        function() return gen().friendlyClickThrough end,
+        function(v) gen().friendlyClickThrough = v end, nil,
+        { "Friendly nameplates stop taking clicks, so a party member's plate sitting over a mob can't steal the click meant for it — the click goes to whatever is behind the plate instead. The plates still show; you target friends by clicking their character or their raid frame.",
+          "Covers every friendly plate, NPCs included: the game sets this per reaction, not per unit kind. Changed mid-fight, it applies the moment you drop out of combat." })
     form:check("Always show nameplates (not only in combat)",
         function() return gen().showAll end,
         function(v) gen().showAll = v end)
@@ -658,14 +768,19 @@ local function generalContent(form)
         function(v) gen().clickPadY = v end, "px", 1,
         { "The same above and below the bar — but this one also sets how far apart stacked nameplates sit, because the game spaces them by the click box rather than by the bar you see. At the default it's most of the gap: lower it to stack plates tighter, and the point where the name stops being clickable is roughly where to stop.",
           "Negative carries on past that, taking the box inside the bar so plates stack closer than the bar is tall. Less and less of the bar takes clicks as it goes, and the box never collapses past 1px however far you take it." })
+    form:stepper("Click box offset Y", -50, 50,
+        function() return gen().clickOffsetY end,
+        function(v) gen().clickOffsetY = v end, "px", 1,
+        { "Shifts the click box up against the bar, so more of Padding Y sits above it than below — for clicking a plate by its name or the space over it. Positive is up. It moves padding from one side to the other rather than adding any, so stacking distance doesn't change.",
+          "The game decides where the box itself goes, so this works by lowering the bar inside it: the bar, its cast bar and its auras all sit this many pixels lower over the unit. Raise Padding Y alongside it for extra room on top rather than room taken from the bottom." })
     form:button("Show Clickpad Area for 10s", function()
         local NP = addon.Nameplates
         if NP and NP.ShowClickPadArea then NP.ShowClickPadArea() end
-    end, "Shades the padding on every nameplate on screen for ten seconds: cyan is the slack the two numbers above add, and the clear gap inside it is your health bar. The top and bottom bands are the ones that also set stacking distance. It keeps running with this window closed, which is the only way to judge it against real plates.", 200)
+    end, "Shades the padding on every nameplate on screen for ten seconds: cyan is the slack the numbers above add, and the clear gap inside it is your health bar. The top and bottom bands are the ones that also set stacking distance. It keeps running with this window closed, which is the only way to judge it against real plates.", 200)
     form:check("Keep nameplates the same size at any distance",
         function() return gen().constantSize ~= false end,
         function(v) gen().constantSize = v end, nil,
-        "The game shrinks distant nameplates and grows the one you're targeting, on top of anything this addon does — so a 15% target scale ends up nearer 40%. This pins the game's own scaling to 1, leaving the Scale settings here as the only thing sizing a plate. Unticking puts back the values you had before it was first ticked.")
+        "The game shrinks distant nameplates on top of anything this addon does. This pins the game's distance scaling to 1, leaving the Scale settings here as the only thing sizing a plate. Unticking puts back the values you had before it was first ticked. The targeted plate's growth isn't part of this: it is the Target scale setting either way.")
     form:check("Keep nameplates at the same opacity at any distance",
         function() return gen().constantAlpha ~= false end,
         function(v) gen().constantAlpha = v end, nil,
@@ -673,15 +788,15 @@ local function generalContent(form)
     form:note("The click area is the invisible box the game uses for targeting, separate from the bar you see. It tracks the widest bar on its own, following your width, height and scale settings; the two padding numbers are the slack added around that. Padding Y is worth knowing about even if clicking is fine — the game stacks nameplates by this box, not by the bar, so it and Vertical spacing multiply together to make the gap you actually see.")
 end
 
-local function buildGeneralPanel(parent)
-    return formPanel(parent, generalContent)
-end
-
 -- ── Enemy NPC / Enemy Player ─────────────────────────────────────────────────
--- One builder for both: they differ only in heading text and the class-color
--- option, so a second near-identical panel would just be somewhere to drift
--- apart. Formats come off Data's list, so the dropdown can't offer one the
--- engine can't draw.
+-- One set of pages for both: they differ only in heading text, the class-color
+-- option and where the name-only switches live, so a second near-identical set
+-- would just be somewhere to drift apart. Each page takes the unit type as a
+-- context table rather than closing over one, so the two tabs and the Search
+-- tab's recorder all drive the same five functions.
+--
+-- Formats and placements come off Data's lists, so the two pickers below can't
+-- offer one the engine can't draw.
 local function healthFormatOptions()
     local out = {}
     for _, e in ipairs(Data.HEALTH_FORMATS) do
@@ -689,12 +804,6 @@ local function healthFormatOptions()
     end
     return out
 end
-
-local HEALTH_TEXT_ANCHORS = {
-    { value = "LEFT",   label = "Left"   },
-    { value = "CENTER", label = "Centre" },
-    { value = "RIGHT",  label = "Right"  },
-}
 
 -- Same deal as the health formats: built off Data's list so the picker can't
 -- offer a placement the engine has no anchor points for.
@@ -706,12 +815,21 @@ local function namePlacementOptions()
     return out
 end
 
-local function unitContent(form, key, title, desc, enableLabel, extras)
-    form:header(title, desc)
-    form:check(enableLabel,
+-- `ctx.extras` is how a unit type adds a section to a page it is on its own in:
+-- the class colours are a player's alone, and the name-only switches differ
+-- enough between the two to be written out twice rather than parameterised.
+local function unitAppearance(form, ctx)
+    local key = ctx.key
+    form:header(ctx.title, ctx.desc)
+    form:check(ctx.enableLabel,
         function() return grp(key).enabled end,
         function(v) grp(key).enabled = v end, nil,
         "Switched off, these units keep Blizzard's own nameplates instead of being hidden.")
+    form:check(ctx.friendlyLabel,
+        function() return grp(key).styleFriendly ~= false end,
+        function(v) grp(key).styleFriendly = v end, nil,
+        { "Draws " .. ctx.friendlyNoun .. " with everything on this tab. Unticked, they keep Blizzard's own nameplates.",
+          "Not inside dungeons or raids: the game locks friendly nameplates there, and no addon can restyle them." })
 
     form:header("Size")
     form:stepper("Bar width", 40, 300,
@@ -724,8 +842,52 @@ local function unitContent(form, key, title, desc, enableLabel, extras)
         function() return grp(key).scale end,
         function(v) grp(key).scale = v end, "%", 5)
 
-    if extras then extras(form, key) end
+    if ctx.extras.appearance then ctx.extras.appearance(form, key) end
 
+    form:header("Execute range marker")
+    form:check("Show a line at the execute threshold",
+        function() return grp(key).executeMarker end,
+        function(v) grp(key).executeMarker = v end, nil,
+        "A thin line across the health bar at the percentage below, so you can see at a glance how close a target is to execute range.")
+    form:dropdown("Draw it", Data.EXECUTE_MARKER_MODES,
+        function() return grp(key).executeMarkerMode or "overlay" end,
+        function(v) grp(key).executeMarkerMode = v end, 170,
+        { "Over the health bar: the line is always on top of the bar, so you watch the health run down towards it.",
+          "Under the health bar: the line sits behind the health and in front of the bar's background, so the health covers it until the unit actually drops below the threshold. The line showing up means the unit is in range." })
+    form:check("Only show it once the unit is in range",
+        function() return grp(key).executeMarkerInRangeOnly end,
+        function(v) grp(key).executeMarkerInRangeOnly = v end, nil,
+        "Keeps the line hidden until the unit's health is at or below the threshold, then shows it, so the line appearing means the unit is in range. Works with either drawing option.")
+    form:stepper("Threshold", 1, 99,
+        function() return grp(key).executePercent end,
+        function(v) grp(key).executePercent = v end, "% health", 1,
+        "20% is warrior Execute. Measured from the empty end of the bar.")
+    form:stepper("Line thickness", 1, 6,
+        function() return grp(key).executeMarkerWidth end,
+        function(v) grp(key).executeMarkerWidth = v end, "px", 1,
+        "In screen pixels, so it stays exactly this wide whatever the bar's size or scale, and doesn't fatten when the unit is targeted.")
+    form:stepper("Line opacity", 5, 100,
+        function() return grp(key).executeMarkerAlpha end,
+        function(v) grp(key).executeMarkerAlpha = v end, "%", 5,
+        "Dims the glow along with the line.")
+    form:color("Line colour", function() return grp(key).executeMarkerColor end,
+        "The glow takes this colour too.")
+    form:check("Soft glow either side of the line",
+        function() return grp(key).executeMarkerGlow end,
+        function(v) grp(key).executeMarkerGlow = v end, nil,
+        "A faint fade out from both sides of the line, the way Plater draws it.")
+    form:stepper("Glow width", 1, 12,
+        function() return grp(key).executeMarkerGlowWidth end,
+        function(v) grp(key).executeMarkerGlowWidth = v end, "px", 1,
+        "How far the glow reaches out on each side of the line, in screen pixels.")
+    form:stepper("Glow strength", 5, 100,
+        function() return grp(key).executeMarkerGlowAlpha end,
+        function(v) grp(key).executeMarkerGlowAlpha = v end, "%", 5,
+        "How bright the glow is where it meets the line, as a share of the line's own opacity. It fades to nothing at its outer edge.")
+end
+
+local function unitNameLevel(form, ctx)
+    local key = ctx.key
     form:header("Name and level")
     form:check("Show name",
         function() return grp(key).showName end,
@@ -750,27 +912,55 @@ local function unitContent(form, key, title, desc, enableLabel, extras)
         function() return grp(key).showLevel end,
         function(v) grp(key).showLevel = v end, nil,
         "Skull-level mobs show the lowest they could be with a \"+\" — the game won't give an exact number for anything that far above you.")
+    form:stepper("Level font size", 6, 24,
+        function() return grp(key).levelSize end,
+        function(v) grp(key).levelSize = v end, nil, nil,
+        "Its own size, set apart from the name's — the two used to share one, so the level could only be resized by resizing the name with it. The rest of its font (typeface, outline, colour, shadow) is on the General tab, under \"Level text uses its own font\".")
+    form:dropdown("Level position", namePlacementOptions(),
+        function() return grp(key).levelPlacement or "aboveRight" end,
+        function(v) grp(key).levelPlacement = v end, 170,
+        "The same nine anchors the name uses, chosen independently of it — so the two can share the strip above the bar at opposite ends, or the level can sit on the bar or below it. The name only gives up room for the level while the two are on the same row. Below is also where the cast bar goes, so nudge one clear of the other if you use both.")
+    form:stepper("Level nudge X", -150, 150,
+        function() return grp(key).levelX end,
+        function(v) grp(key).levelX = v end, "px")
+    form:stepper("Level nudge Y", -100, 100,
+        function() return grp(key).levelY end,
+        function(v) grp(key).levelY = v end, "px")
 
+    -- Last on the page rather than first: both unit types' extra sections are
+    -- about the name, and one of them sets a size that reads against the one
+    -- above it.
+    if ctx.extras.name then ctx.extras.name(form, key) end
+end
+
+local function unitHealthText(form, ctx)
+    local key = ctx.key
     form:header("Health text")
     form:check("Show health text on the bar",
         function() return grp(key).showHealthText end,
         function(v) grp(key).showHealthText = v end)
     local HEALTH_NUDGE_NOTE =
-        "The nudge is applied on top of the alignment, so you can sit the text just off the end of the bar or lift it above."
-    form:dropdown("Format", healthFormatOptions(),
-        function() return grp(key).healthFormat or "percent" end,
-        function(v) grp(key).healthFormat = v end, 140,
-        "Each option is written the way it will appear on the bar.")
-    form:dropdown("Align to", HEALTH_TEXT_ANCHORS,
-        function() return grp(key).healthTextAnchor or "RIGHT" end,
-        function(v) grp(key).healthTextAnchor = v end, 140)
-    form:stepper("Nudge X", -100, 100,
-        function() return grp(key).healthTextX end,
-        function(v) grp(key).healthTextX = v end, "px", nil, HEALTH_NUDGE_NOTE)
-    form:stepper("Nudge Y", -50, 50,
-        function() return grp(key).healthTextY end,
-        function(v) grp(key).healthTextY = v end, "px", nil, HEALTH_NUDGE_NOTE)
+        "The nudge is applied on top of the slot's edge of the bar, so you can sit the text just off the end of the bar or lift it above."
+    -- One format and one nudge pair per slot, left to right as they sit on the
+    -- bar. Each slot's keys come off Data's list, so the page can't offer a slot
+    -- the engine doesn't draw.
+    for _, slot in ipairs(Data.HEALTH_TEXT_SLOTS) do
+        form:dropdown(slot.label .. " text", healthFormatOptions(),
+            function() return grp(key)[slot.format] or "none" end,
+            function(v) grp(key)[slot.format] = v end, 140,
+            { "What the " .. slot.label:lower() .. " of the bar shows. Each option is written the way it will appear on the bar; Hidden leaves this spot empty.",
+              "The name sits on the left of the bar by default, so move it (Name and level > Position) before putting health text there too." })
+        form:stepper(slot.label .. " nudge X", -100, 100,
+            function() return grp(key)[slot.x] end,
+            function(v) grp(key)[slot.x] = v end, "px", nil, HEALTH_NUDGE_NOTE)
+        form:stepper(slot.label .. " nudge Y", -50, 50,
+            function() return grp(key)[slot.y] end,
+            function(v) grp(key)[slot.y] = v end, "px", nil, HEALTH_NUDGE_NOTE)
+    end
+end
 
+local function unitCastBar(form, ctx)
+    local key = ctx.key
     form:header("Cast bar")
     form:check("Show cast bar",
         function() return grp(key).showCastBar end,
@@ -786,23 +976,62 @@ local function unitContent(form, key, title, desc, enableLabel, extras)
         function(v) grp(key).castShowIcon = v end)
     form:check("Show spell name",
         function() return grp(key).castShowName end,
-        function(v) grp(key).castShowName = v end)
+        function(v) grp(key).castShowName = v end, nil,
+        "Its typeface, size and colour are on the General tab under Fonts, as \"Cast bar spell name\" — left alone it is drawn in the general font at whatever size fits the bar's height.")
     form:check("Show remaining cast time",
         function() return grp(key).castShowTimer end,
         function(v) grp(key).castShowTimer = v end)
+    form:check("Flash the bar when a cast is interrupted",
+        function() return grp(key).castShowInterrupt end,
+        function(v) grp(key).castShowInterrupt = v end, nil,
+        { "A kicked cast and a finished one both just stop being drawn, so without this there is nothing on the plate that says which of the two happened. The bar holds its place in the interrupted colour with the word across it instead of vanishing.",
+          "The word itself is the client's own — whatever your locale calls an interrupted cast. Its font is on the General tab under Fonts, as \"Interrupt flash\"." })
+    form:stepper("Interrupt flash lasts", 0.1, 5,
+        function() return grp(key).castInterruptHold end,
+        function(v) grp(key).castInterruptHold = v end, "seconds", 0.1,
+        "How long the flash sits there before the bar clears, fade included: it spends the last of this fading out rather than blinking off, so this stays the answer to when it is gone. A new cast from the same unit clears it early whatever this is set to — what is being cast now is worth more than a note about what stopped.")
     form:color("Cast color", function()
         local g = grp(key); g.castColor = g.castColor or { 0.90, 0.70, 0.15 }; return g.castColor
     end)
     form:color("Channel color", function()
         local g = grp(key); g.castChannelColor = g.castChannelColor or { 0.35, 0.75, 0.95 }; return g.castChannelColor
     end)
+    form:color("Interrupted color", function()
+        local g = grp(key); g.castInterruptColor = g.castInterruptColor or { 0.85, 0.15, 0.15 }; return g.castInterruptColor
+    end, "What the bar wears for the length of the flash. Its own colour rather than a fixed red, since the other two cast colours are yours to set and one hardcoded among them would be the odd one out.")
 end
 
-local function enemyNPCContent(form)
-    unitContent(form, "enemyNPC", "Enemy NPC",
-        "Everything you can attack that isn't a player — trash, bosses, neutral mobs. Friendly NPCs borrow this layout too, with a friendly reaction color.",
-        "Use custom nameplates for enemy NPCs",
-        function(form, key)
+local function unitTot(form, ctx)
+    local key = ctx.key
+    form:header("Target of target",
+        "Whoever this unit type is currently swinging at, written under the corner of its plate. The settings for it live on the General tab and cover every plate at once; what follows is this unit type's own copy of them, for when the mobs and the players want different answers.")
+    form:check("Give " .. ctx.title .. " plates their own target of target settings",
+        function() return grp(key).totOverride end,
+        function(v) grp(key).totOverride = v end, nil,
+        "Everything below is ignored until this is ticked, and the General tab's settings are what these plates use.\n\n"
+        .. "The copy is taken from the General tab the first time you open this page, so ticking this changes nothing until you move something under it. It is taken ONCE: later changes over there are not carried across, which is the whole difference between an override and a second copy of the same thing. Unticking hands the general settings back and keeps this copy for next time.")
+    totControls(form, { blk = function() return Data.TotOverrideBlock(grp(key), gen()) end })
+end
+
+-- The five pages of a unit tab, in the order a plate is read: what it looks
+-- like, what it says, then the two bars.
+local UNIT_SECTIONS = {
+    { key = "appearance", label = "Appearance",       width =  96, fill = unitAppearance },
+    { key = "name",       label = "Name & Level",     width = 104, fill = unitNameLevel  },
+    { key = "health",     label = "Health Text",      width =  96, fill = unitHealthText },
+    { key = "cast",       label = "Cast Bar",         width =  80, fill = unitCastBar    },
+    { key = "tot",        label = "Target of Target", width = 128, fill = unitTot        },
+}
+
+local ENEMY_NPC = {
+    key         = "enemyNPC",
+    title       = "Enemy NPC",
+    desc        = "Everything you can attack that isn't a player — trash, bosses, neutral mobs. Friendly NPCs borrow this layout too, with a friendly reaction color.",
+    enableLabel = "Use custom nameplates for enemy NPCs",
+    friendlyLabel = "Use this look for friendly NPCs too",
+    friendlyNoun  = "friendly NPCs",
+    extras = {
+        name = function(form, key)
             -- Two switches under one header rather than a section each: they are
             -- the same result reached over a different set of plates, and they
             -- share the font size underneath.
@@ -820,14 +1049,19 @@ local function enemyNPCContent(form)
                 function() return grp(key).nameOnlySize end,
                 function(v) grp(key).nameOnlySize = v end, nil, nil,
                 "A size of its own, because the one on the Name section above is sized to share the bar with the level and the health text. With those gone the name is the whole plate and can afford to be bigger.")
-        end)
-end
+        end,
+    },
+}
 
-local function enemyPlayerContent(form)
-    unitContent(form, "enemyPlayer", "Enemy Player",
-        "Hostile players — the other faction in the world, and anyone flagged for PvP. Friendly players borrow this layout too.",
-        "Use custom nameplates for enemy players",
-        function(form, key)
+local ENEMY_PLAYER = {
+    key         = "enemyPlayer",
+    title       = "Enemy Player",
+    desc        = "Hostile players — the other faction in the world, and anyone flagged for PvP. Friendly players borrow this layout too.",
+    enableLabel = "Use custom nameplates for enemy players",
+    friendlyLabel = "Use this look for friendly players too",
+    friendlyNoun  = "friendly players",
+    extras = {
+        appearance = function(form, key)
             local CLASS_COLOR_NOTE =
                 "Threat coloring never applies to players, so these (or the hostile reaction color) are what you see. Either can be used without the other."
             form:header("Color")
@@ -837,7 +1071,8 @@ local function enemyPlayerContent(form)
             form:check("Color the name by class",
                 function() return grp(key).classColorName end,
                 function(v) grp(key).classColorName = v end, nil, CLASS_COLOR_NOTE)
-
+        end,
+        name = function(form, key)
             form:header("Guild",
                 "Their guild name in angle brackets, on a line of its own. Only players have one, so nothing here reaches an NPC plate — and a player with no guild simply has no line rather than a blank one.")
             form:check("Show guild name",
@@ -868,24 +1103,46 @@ local function enemyPlayerContent(form)
                 function() return grp(key).nameOnlySize end,
                 function(v) grp(key).nameOnlySize = v end, nil, nil,
                 "A size of its own, because the one on the Name section above is sized to share the bar with the level and the health text. With those gone the name is the whole plate and can afford to be bigger.")
+        end,
+    },
+}
+
+local function buildUnitPanel(parent, ctx)
+    local panel, _, _, addSubTab = makeSubTabPanel(parent, { barHeight = 22 })
+
+    for _, sec in ipairs(UNIT_SECTIONS) do
+        local tab = addSubTab(sec.key, sec.label, sec.width, function(content)
+            return formPanel(content, function(form) sec.fill(form, ctx) end)
         end)
+        tab:SetHeight(18)
+        tab.text:SetFontObject("GameFontNormalSmall")
+    end
+
+    selectSubTab(panel, UNIT_SECTIONS[1].key)
+    return panel
 end
 
-local function buildEnemyNPCPanel(parent)
-    return formPanel(parent, enemyNPCContent)
-end
+local function buildEnemyNPCPanel(parent)    return buildUnitPanel(parent, ENEMY_NPC)    end
+local function buildEnemyPlayerPanel(parent) return buildUnitPanel(parent, ENEMY_PLAYER) end
 
-local function buildEnemyPlayerPanel(parent)
-    return formPanel(parent, enemyPlayerContent)
-end
+-- ── Coloring ─────────────────────────────────────────────────────────────────
+-- Two ways to color a plate, on two pages of one tab: by what your threat on
+-- the mob is, and by how much of its armor has been stripped off it. One or the
+-- other, never both — a bar has one color, and the two of them fighting over it
+-- would come down to whichever the engine checked first. So each page's enable
+-- switch turns the other page's off, here and again in the engine.
+local ONE_AT_A_TIME =
+    "Threat coloring and debuff coloring are a choice between, not a pair: a bar has one color. Ticking this unticks the other page's."
 
--- ── Colors / Threat ──────────────────────────────────────────────────────────
 local function threatContent(form)
     form:header("Threat coloring",
         "Recolors enemy NPC health bars by how much threat you have on them. Players are never threat-colored — they use their class or reaction color instead.")
     form:check("Enable threat coloring",
         function() return threatData().enabled end,
-        function(v) threatData().enabled = v end)
+        function(v)
+            threatData().enabled = v
+            if v then armorData().enabled = false end
+        end, nil, ONE_AT_A_TIME)
     form:check("Tank mode — I'm the one meant to be holding threat",
         function() return threatData().tankMode end,
         function(v) threatData().tankMode = v end)
@@ -935,7 +1192,7 @@ local function threatContent(form)
         function() return threatData().overrideOnGaining end,
         function(v) threatData().overrideOnGaining = v end, nil, OVERRIDE_NOTE)
 
-    form:header("Reaction colors", "Used whenever threat coloring doesn't apply — out of combat, on units you're not on the threat table of, and on friendly units.")
+    form:header("Reaction colors", "Used whenever neither threat nor debuff coloring applies — out of combat, on units you're not on the threat table of, and on friendly units.")
     form:color("Hostile", function()
         local r = threatData().reaction; r.hostile = r.hostile or { 0.85, 0.16, 0.16 }; return r.hostile
     end)
@@ -950,8 +1207,112 @@ local function threatContent(form)
     end)
 end
 
-local function buildThreatPanel(parent)
-    return formPanel(parent, threatContent)
+-- ── Coloring / armor debuffs ─────────────────────────────────────────────────
+local function armorContent(form)
+    form:header("Armor debuff coloring",
+        "Colors an enemy NPC's health bar by how much of its armor has been stripped off it: the first color at none of it, the last once it's all gone. Sunder Armor, Expose Armor, Faerie Fire and Curse of Recklessness are the four that count, at every rank and on a client in any language.")
+    form:check("Enable debuff coloring",
+        function() return armorData().enabled end,
+        function(v)
+            armorData().enabled = v
+            if v then threatData().enabled = false end
+        end, nil,
+        { "Enemy NPCs only, and only the ones there's an armor figure for — see \"Armor to measure against\" at the bottom of this page. Everything else keeps the color it would have had.",
+          ONE_AT_A_TIME })
+    form:check("Debuff colors override custom NPC colors",
+        function() return armorData().overrideNpcColor end,
+        function(v) armorData().overrideNpcColor = v end, nil,
+        "For a plate wearing both: an NPC you've tagged with a color of its own on the NPC List tab, which is also showing an armor state. Left unticked the tag wins, since that's the color you picked deliberately.")
+    form:note("Ticking that first box turns threat coloring off, on the page next door: the two are a choice between rather than a pair, since a bar can only be one color. Turning threat coloring back on there switches this off again.")
+
+    form:header("Gradient",
+        "The bar runs between these three as the debuffs land, reaching the middle one at halfway.")
+    form:color("None of it off", function()
+        local c = armorData().colors; c.empty = c.empty or { 0.90, 0.15, 0.15 }; return c.empty
+    end)
+    form:color("Part way", function()
+        local c = armorData().colors; c.mid = c.mid or { 0.95, 0.80, 0.20 }; return c.mid
+    end)
+    form:color("All of it off", function()
+        local c = armorData().colors; c.full = c.full or { 0.25, 0.80, 0.35 }; return c.full
+    end)
+
+    form:header("What each debuff takes off",
+        "In armor points. These are the max-rank numbers — set them to whatever rank your raid is actually casting and the gradient follows.")
+    form:stepper("Sunder Armor, per stack", 0, 2000,
+        function() return armorData().sunderPerStack end,
+        function(v) armorData().sunderPerStack = v end, nil, 25,
+        "Multiplied by the stack count on the mob, so five stacks of the shipped 450 is 2250 armor. The stacks are the mob's rather than each warrior's — the game reports one count to everybody.")
+    form:stepper("Expose Armor", 0, 10000,
+        function() return armorData().exposeArmorFlat end,
+        function(v) armorData().exposeArmorFlat = v end, nil, 50,
+        "Counted instead of Sunder Armor rather than on top of it: applying either clears the other in game, so whichever is worth more is the one actually doing anything.")
+    form:stepper("Faerie Fire", 0, 5000,
+        function() return armorData().faerieFireFlat end,
+        function(v) armorData().faerieFireFlat = v end, nil, 25,
+        "Added on top of whichever of the two above counted. The feral version is the same debuff and counts the same.")
+    form:stepper("Curse of Recklessness", 0, 5000,
+        function() return armorData().curseReckFlat end,
+        function(v) armorData().curseReckFlat = v end, nil, 25,
+        "Added on top of whichever of the two above counted.")
+
+    form:header("Armor to measure against",
+        "How much armor the mob started with, which is what turns a total into a color. Nothing in the game will say, so it comes from a hand-filled list of the fights worth knowing — a handful of warrior, paladin and mage bosses between levels 53 and 63, matched on the class and level the plate can already see. A boss showing a skull instead of a level is on the list too, at its level 63 figure.")
+    form:check("Use one figure for everything else",
+        function() return armorData().useDefaultArmor end,
+        function(v) armorData().useDefaultArmor = v end, nil,
+        "A mob that isn't on the list gets no gradient at all, which is most of what you meet outside a raid. Tick this to measure those against the number below instead — approximate by definition, but it means trash says something too.")
+    form:stepper("Armor for everything else", 0, 20000,
+        function() return armorData().defaultArmor end,
+        function(v) armorData().defaultArmor = v end, nil, 50,
+        "Only used with the box above ticked.")
+    form:note("The list itself has no editor here — it is a table two levels deep holding a dozen hand-picked fights, and an editor for it would be more machinery than the thing it edits. Edit it with the game closed, in WTF\\Account\\<your account>\\SavedVariables\\DrievsEssentials.lua, under DrievSettingsDB.profiles.<profile>.settings.nameplates.armor.baseArmor — keyed by class token, then by level, where [-1] is the level the game reports for a skull.")
+
+    form:header("Test mode",
+        "Hands every mob in a level range the same armor figure, whatever its own would be, so the gradient can be watched somewhere you can walk into on your own. The shipped range is the Stockades, whose mobs are levels 24 to 28. It beats both the list and the fallback above for anything in range.")
+    form:check("Treat a level range as fixed armor",
+        function() return armorData().testMode end,
+        function(v) armorData().testMode = v end, nil,
+        { "Take a warrior in and sunder something: five stacks of the shipped 450 against 3500 is about two thirds of the way from the first colour to the last.",
+          "Needs debuff coloring itself switched on at the top of this page. /denp armortest toggles this from inside the dungeon, without opening this window." })
+    form:stepper("Lowest level", 1, 63,
+        function() return armorData().testMinLevel end,
+        function(v) armorData().testMinLevel = v end, nil, 1,
+        "Inclusive, as is the highest. A mob whose level the game won't state — the skull — is in no range and keeps whatever figure it had.")
+    form:stepper("Highest level", 1, 63,
+        function() return armorData().testMaxLevel end,
+        function(v) armorData().testMaxLevel = v end, nil, 1,
+        "Inclusive. Set both to the same level to test against exactly one.")
+    form:stepper("Armor for that range", 0, 20000,
+        function() return armorData().testArmor end,
+        function(v) armorData().testArmor = v end, nil, 50,
+        "What every mob in the range is measured against. 3500 is roughly a level 60 humanoid, so the ramp runs at about the speed it would on something worth sundering.")
+end
+
+-- The two pages of the Coloring tab. A nested strip rather than two more entries
+-- on the module's own bar: that bar is full at the window's minimum width, and
+-- these are two answers to the one question of what color a plate should be.
+local COLOR_SECTIONS = {
+    { key = "threat", label = "Threat",  width = 76, fill = threatContent },
+    { key = "armor",  label = "Debuffs", width = 84, fill = armorContent  },
+}
+
+local function buildColoringPanel(parent)
+    local panel, _, _, addSubTab = makeSubTabPanel(parent, { barHeight = 22 })
+
+    for _, sec in ipairs(COLOR_SECTIONS) do
+        -- Passed as a builder and never built here, the rule every panel in this
+        -- file follows: a page nobody opens costs nothing.
+        local tab = addSubTab(sec.key, sec.label, sec.width,
+            function(content) return formPanel(content, sec.fill) end)
+        -- Smaller than a module-level sub-tab, like the aura tab's nested strip:
+        -- a second row of tabs at the same size reads as a repeat of the first.
+        tab:SetHeight(18)
+        tab.text:SetFontObject("GameFontNormalSmall")
+    end
+
+    selectSubTab(panel, COLOR_SECTIONS[1].key)
+    return panel
 end
 
 -- ── Icons ────────────────────────────────────────────────────────────────────
@@ -1036,6 +1397,33 @@ local function buildIconsPanel(parent)
     return page
 end
 
+-- The five pages of the General tab. A nested strip, the same as the Coloring
+-- tab's and for the same reason: the module's own bar is full at the window's
+-- minimum width. Icons came off that bar to get here.
+local GENERAL_SECTIONS = {
+    { key = "appearance", label = "Appearance",       width =  96, fill  = appearanceContent },
+    { key = "fonts",      label = "Fonts",            width =  62, fill  = fontsContent      },
+    -- A builder rather than a fill: this page draws its icons on every plate
+    -- around you while it is open, so it needs the show and hide hooks.
+    { key = "icons",      label = "Icons",            width =  60, build = buildIconsPanel   },
+    { key = "tot",        label = "Target of Target", width = 128, fill  = totContent        },
+    { key = "engine",     label = "Engine",           width =  68, fill  = engineContent     },
+}
+
+local function buildGeneralPanel(parent)
+    local panel, _, _, addSubTab = makeSubTabPanel(parent, { barHeight = 22 })
+
+    for _, sec in ipairs(GENERAL_SECTIONS) do
+        local tab = addSubTab(sec.key, sec.label, sec.width,
+            sec.build or function(content) return formPanel(content, sec.fill) end)
+        tab:SetHeight(18)
+        tab.text:SetFontObject("GameFontNormalSmall")
+    end
+
+    selectSubTab(panel, GENERAL_SECTIONS[1].key)
+    return panel
+end
+
 -- ── Target ───────────────────────────────────────────────────────────────────
 -- Built once from Data.TARGET_INDICATOR_ORDER: pairs() over the preset table has
 -- no order, and a picker that reshuffles every login is unusable.
@@ -1072,7 +1460,7 @@ local function targetContent(form)
     form:dropdown("Style", indicatorOptions(),
         function() return targetData().indicator or "None" end,
         function(v) targetData().indicator = v end, 160,
-        "Ornaments placed around the targeted nameplate's health bar. Some sit at the four corners (Pins, Magneto, Gray Bold, Silver), others at the left and right edges (Ornament, Golden, Epic). They scale with the nameplate so they keep their proportions at any size, and each preset carries its own color unless you override it below. \"None\" turns them off.")
+        "Ornaments placed around the targeted nameplate's health bar. Some sit at the four corners (Pins, Gray Bold, Silver), others at the left and right edges (Ornament, Epic, Double Arrows). They scale with the nameplate so they keep their proportions at any size, and each preset carries its own color unless you override it below. \"None\" turns them off.")
     form:check("Override the indicator's color",
         function() return targetData().indicatorColorEnabled end,
         function(v) targetData().indicatorColorEnabled = v end)
@@ -1083,7 +1471,9 @@ local function targetContent(form)
     form:header("Emphasis")
     form:stepper("Target scale", 50, 250,
         function() return targetData().scale end,
-        function(v) targetData().scale = v end, "%", 5)
+        function(v) targetData().scale = v end, "%", 5,
+        { "How much bigger the targeted nameplate is drawn. The game does the scaling, so the invisible click box grows by the same amount as the bar — the target is easier to keep clicking, not just easier to see.",
+          "The game also spaces stacked plates by that box, so a bigger target nudges its neighbours a little further apart. Changed mid-fight, it applies the moment you drop out of combat." })
     form:stepper("Target opacity", 20, 100,
         function() return targetData().alpha end,
         function(v) targetData().alpha = v end, "%", 5)
@@ -1694,8 +2084,8 @@ local function buildAuraLookColumn(parent, unitKey, which, label)
     local function o() return auraOpts(unitKey, which) end
 
     -- ── Toggles ──────────────────────────────────────────────────────────────
-    local function toggle(text, width, get, set)
-        local cb = createCheckbox(shell, text, width)
+    local function toggle(text, width, get, set, desc)
+        local cb = createCheckbox(shell, text, width, desc)
         cb.OnChange = function(_, checked) set(checked); apply() end
         refresh[#refresh + 1] = function() cb:SetChecked(get() and true or false) end
         return cb
@@ -1723,11 +2113,21 @@ local function buildAuraLookColumn(parent, unitKey, which, label)
         function(v) o().showStacks = v end)
     stackCB:SetPoint("LEFT", timerCB, "RIGHT", 4, 0)
 
+    -- A line of its own rather than squeezed onto the row above: the three there
+    -- already run the column's width, and this is a longer label than any of them.
+    local reverseCB = toggle("Reverse swipe", 210,
+        function() return o().reverseSwipe end,
+        function(v) o().reverseSwipe = v end, {
+        "The cooldown swipe normally starts fully dark and clears up as the timer runs down, the way every action button on your own bars does. This flips it: the icon starts clear and darkens as time runs out, so a fresh aura reads as \"nothing filled in yet\" and an expiring one as \"nearly covered\".",
+        "Only the swipe changes — the timer number and stack count, if you've switched them on, still count down the same way either side of this.",
+    })
+    reverseCB:SetPoint("TOPLEFT", mineCB, "BOTTOMLEFT", 0, -2)
+
     -- ── Numbers ──────────────────────────────────────────────────────────────
     local grid = numberGrid(shell, refresh)
     local newLine, addLabel, addStepper = grid.line, grid.label, grid.stepper
 
-    local sizeLine = newLine(mineCB, 8)
+    local sizeLine = newLine(reverseCB, 8)
     addStepper(sizeLine, 0, "Size", 4, 64,
         function() return o().size end, function(v) o().size = v end)
     addStepper(sizeLine, STEP_COL2, "Gap", 0, 30,
@@ -3299,11 +3699,7 @@ local function buildLibraryPanel(parent)
     local function selectKind(key)
         kind = key
         for k, tab in pairs(kindTabs) do
-            local on = (k == key)
-            tab.active = on
-            tab:SetBackdropColor(unpack(on and C.tabActive or C.tabIdle))
-            tab:SetBackdropBorderColor(unpack(on and C.tabActiveBdr or C.tabBorder))
-            tab.text:SetTextColor(unpack(on and C.textWhite or C.textGrey))
+            W.styleTab(tab, k == key)
         end
         rebuild()
     end
@@ -3678,11 +4074,7 @@ local function buildLearnedPanel(parent)
     local function selectKind(key)
         which = key
         for k, tab in pairs(kindTabs) do
-            local on = (k == key)
-            tab.active = on
-            tab:SetBackdropColor(unpack(on and C.tabActive or C.tabIdle))
-            tab:SetBackdropBorderColor(unpack(on and C.tabActiveBdr or C.tabBorder))
-            tab.text:SetTextColor(unpack(on and C.textWhite or C.textGrey))
+            W.styleTab(tab, k == key)
         end
         rebuild()
     end
@@ -4518,20 +4910,49 @@ end
 -- mods is in, despite sharing a tab with the aura lists, because it IS a run of
 -- labelled settings — and it's the page nobody would look for behind "Auras".
 local SEARCH_SOURCES = {
-    { tab = "General",      fill = generalContent     },
-    { tab = "Enemy NPC",    fill = enemyNPCContent    },
-    { tab = "Enemy Player", fill = enemyPlayerContent },
-    { tab = "Threat",       fill = threatContent      },
+    -- The five pages of the General tab, all under its name: the section
+    -- captions come from their own headers and already say which page.
+    { tab = "General",      fill = appearanceContent  },
+    { tab = "General",      fill = fontsContent       },
+    { tab = "General",      fill = iconsContent       },
+    { tab = "General",      fill = totContent         },
+    { tab = "General",      fill = engineContent      },
+    -- And the five of each unit tab. Written out rather than looped so each
+    -- line names the page it indexes, the same as the General block above.
+    { tab = "Enemy NPC",    fill = function(form) unitAppearance(form, ENEMY_NPC) end },
+    { tab = "Enemy NPC",    fill = function(form) unitNameLevel(form, ENEMY_NPC)  end },
+    { tab = "Enemy NPC",    fill = function(form) unitHealthText(form, ENEMY_NPC) end },
+    { tab = "Enemy NPC",    fill = function(form) unitCastBar(form, ENEMY_NPC)    end },
+    { tab = "Enemy NPC",    fill = function(form) unitTot(form, ENEMY_NPC)        end },
+    { tab = "Enemy Player", fill = function(form) unitAppearance(form, ENEMY_PLAYER) end },
+    { tab = "Enemy Player", fill = function(form) unitNameLevel(form, ENEMY_PLAYER)  end },
+    { tab = "Enemy Player", fill = function(form) unitHealthText(form, ENEMY_PLAYER) end },
+    { tab = "Enemy Player", fill = function(form) unitCastBar(form, ENEMY_PLAYER)    end },
+    { tab = "Enemy Player", fill = function(form) unitTot(form, ENEMY_PLAYER)        end },
+    -- Both pages of the Coloring tab under the one name: the section caption
+    -- comes from their own headers, which already say which of the two it is.
+    { tab = "Coloring",     fill = threatContent      },
+    { tab = "Coloring",     fill = armorContent       },
     { tab = "Target",       fill = targetContent      },
-    { tab = "Icons",        fill = iconsContent       },
     { tab = "Boss mods",    fill = bossModsContent    },
 }
+
+-- Re-syncs the results on screen, set by the search panel to its own rebuild.
+-- Declared here rather than there because the replayed controls below close
+-- over it: one setting can switch another off — the two coloring switches do —
+-- and in here, unlike on the pages themselves, both can be on screen at once.
+local refreshResults = function() end
 
 -- Rebuilding a recorded entry is the same call the panel made, so each kind
 -- keeps its arguments by name rather than as a positional list — several of
 -- them are optional and a table with holes in it can't be unpacked safely.
 local REPLAY = {
-    check    = function(form, e) form:check(e.label, e.a.get, e.a.set, e.a.onChange, e.a.desc) end,
+    check    = function(form, e)
+        form:check(e.label, e.a.get, e.a.set, function(v)
+            if e.a.onChange then e.a.onChange(v) else apply() end
+            refreshResults()
+        end, e.a.desc)
+    end,
     stepper  = function(form, e) form:stepper(e.label, e.a.min, e.a.max, e.a.get, e.a.set, e.a.suffix, e.a.step, e.a.desc) end,
     dropdown = function(form, e) form:dropdown(e.label, e.a.options, e.a.get, e.a.set, e.a.width, e.a.desc) end,
     media    = function(form, e) form:media(e.label, e.a.kind, e.a.fallback, e.a.get, e.a.set, e.a.width, e.a.desc) end,
@@ -4719,6 +5140,7 @@ local function buildSearchPanel(parent)
 
         refit()
     end
+    refreshResults = rebuild
 
     -- Re-syncs whatever is on screen against the current profile, the same as
     -- every other tab's OnShow — a result left showing from last time would
@@ -4763,8 +5185,8 @@ local function buildNameplatesShell(parent)
     -- tightest case — the window at its 760px minimum — lands on sizes already known
     -- to fit.
     --
-    -- "Threat" and "NPC List" are still shorter than the pages they open: at minimum
-    -- width the full names would be the difference between fitting and not.
+    -- "Coloring" and "NPC List" are still shorter than the pages they open: at
+    -- minimum width the full names would be the difference between fitting and not.
     --
     -- Registered as builder functions, never built eagerly: the NPC list alone is a
     -- few hundred frames, and building every sub-tab on first open is what trips
@@ -4773,9 +5195,8 @@ local function buildNameplatesShell(parent)
         { key = "general", label = "General",      weight = 60, build = buildGeneralPanel     },
         { key = "npc",     label = "Enemy NPC",    weight = 76, build = buildEnemyNPCPanel    },
         { key = "player",  label = "Enemy Player", weight = 88, build = buildEnemyPlayerPanel },
-        { key = "threat",  label = "Threat",       weight = 56, build = buildThreatPanel      },
+        { key = "colors",  label = "Coloring",     weight = 68, build = buildColoringPanel    },
         { key = "target",  label = "Target",       weight = 56, build = buildTargetPanel      },
-        { key = "icons",   label = "Icons",        weight = 50, build = buildIconsPanel       },
         { key = "auras",   label = "Auras",        weight = 52, build = buildAurasPanel       },
         { key = "npclist", label = "NPC List",     weight = 68, build = buildNpcPanel         },
         -- Last, and the only one that isn't a settings page: it's the way into
@@ -4842,7 +5263,8 @@ end
 
 -- Adds the Nameplates entry to core's settings sidebar. Because this lives in
 -- the module, disabling the addon removes the tab entirely.
-UI.RegisterTab({ key = "nameplates", label = "Nameplates", order = 65, build = buildNameplatesShell,
+UI.RegisterTab({ key = "nameplates", label = "Nameplates", order = 65, group = "interface",
+    desc = "Plate styling, threat colours, auras and boss-mod timers", build = buildNameplatesShell,
     status = function()
         local d = addon.db and addon.db.settings and addon.db.settings.nameplates
         return d and d.enabled or false

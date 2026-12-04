@@ -56,6 +56,9 @@ local AMMO_SCALE = 0.75
 local SIDE_W    = 190
 local SIDE_ROW  = 26
 local SIDE_SB_W = 10
+-- Slide-out auto re-equip panel on the right edge.
+local AUTO_W    = 200
+local AUTO_ROW  = 20
 
 -- Character-sheet order, so muscle memory from the paper doll transfers.
 local LEFT_COL     = { 1, 2, 3, 15, 5, 4, 19, 9 }    -- head … wrist
@@ -76,7 +79,7 @@ local iconButtons = {}
 -- Conditionals tab is editing that conditional's overrides. Both are slot → item
 -- id tables, so the slot buttons, the pop-out item menus and everything else
 -- below serve either without knowing which is loaded.
-local editor = { inv = {}, headIcons = {}, filter = nil, selectedIcon = nil, iconOffset = 0, iconSearch = "", cond = nil }
+local editor = { inv = {}, headIcons = {}, filter = nil, selectedIcon = nil, iconOffset = 0, iconSearch = "", cond = nil, condOpts = {} }
 for i = 0, 19 do editor.inv[i] = {} end
 
 -- ── Icon list ────────────────────────────────────────────────────────────────
@@ -338,6 +341,11 @@ local function loadSet(setname)
             editor.inv[i].selected = nil
         end
     end
+    -- The conditional's own ticks (which world buffs, say) are working copy too,
+    -- written by the same Save as its slots.
+    editor.condOpts = {}
+    local opts = editor.cond and set and set.condOptions and set.condOptions[editor.cond]
+    for k, v in pairs(opts or {}) do editor.condOpts[k] = v end
     if set and set.icon then editor.selectedIcon = set.icon end
     if frame then
         frame.nameBox:SetText(setname or "")
@@ -424,8 +432,15 @@ function IR.SaveConditional()
     set.conditionals[editor.cond] = any and overrides or nil
     if not next(set.conditionals) then set.conditionals = nil end
 
+    -- Kept even with no slots ticked, so the buffs can be picked before the gear.
+    local opts = {}
+    for k, v in pairs(editor.condOpts or {}) do opts[k] = v end
+    set.condOptions = set.condOptions or {}
+    set.condOptions[editor.cond] = next(opts) and opts or nil
+    if not next(set.condOptions) then set.condOptions = nil end
+
     local def = IR.GetConditional(editor.cond)
-    IR.Print(any
+    IR.Print((any or next(opts))
         and ("Saved " .. (def and def.label or editor.cond) .. " for \"" .. setname .. "\".")
         or  ("Cleared " .. (def and def.label or editor.cond) .. " for \"" .. setname .. "\"."))
     validateButtons()
@@ -436,9 +451,18 @@ end
 function IR.ClearConditional()
     if not (frame and editor.cond) then return end
     local set = DB().sets[currentName()]
-    if not (set and set.conditionals and set.conditionals[editor.cond]) then return end
-    set.conditionals[editor.cond] = nil
-    if not next(set.conditionals) then set.conditionals = nil end
+    if not set then return end
+    local hadSlots = set.conditionals and set.conditionals[editor.cond]
+    local hadOpts  = set.condOptions and set.condOptions[editor.cond]
+    if not (hadSlots or hadOpts) then return end
+    if hadSlots then
+        set.conditionals[editor.cond] = nil
+        if not next(set.conditionals) then set.conditionals = nil end
+    end
+    if hadOpts then
+        set.condOptions[editor.cond] = nil
+        if not next(set.condOptions) then set.condOptions = nil end
+    end
     reloadEditor()
     validateButtons()
 end
@@ -473,9 +497,11 @@ function IR.OnMenuPickForEditor(slot, id)
     -- Paired slots (rings, trinkets, weapons) swap rather than duplicate. The paired
     -- slot must be marked selected too — RefreshSetEditorInv re-reads worn gear for
     -- unselected slots and would undo the swap on the next inventory event.
+    -- "(empty)" (id 0) is never a swap: two slots can both be empty, and treating
+    -- the paired slot's emptiness as an item would pull this slot's item over.
     local other    = IR.SlotInfo[slot].other
     local previous = editor.inv[slot].id
-    if other and previous and previous ~= id and editor.inv[other].id == id then
+    if other and id ~= 0 and previous and previous ~= id and editor.inv[other].id == id then
         editor.inv[other].id = previous
         editor.inv[other].selected = true
     end
@@ -928,6 +954,56 @@ local function buildSideList(parent, onPick)
         end
     end
 
+    -- The hover outline is four textures of the row's own, drawn one pixel INSIDE
+    -- the row. Anything on the row's very last pixel line — the backdrop's edge,
+    -- then an overlay texture there — came out missing on the top row, left edge
+    -- included, so the outline no longer relies on that line being drawn.
+    -- Each side is one whole screen pixel, measured on every show so a UI scale
+    -- change can't leave it stale.
+    local OUTLINE_SIDES = { "top", "bottom", "left", "right" }
+
+    local function onePixel(row)
+        if PixelUtil and PixelUtil.GetNearestPixelSize then
+            return PixelUtil.GetNearestPixelSize(1, row:GetEffectiveScale(), 1)
+        end
+        return 1
+    end
+
+    local function createOutline(row)
+        local o = {}
+        for _, side in ipairs(OUTLINE_SIDES) do
+            local tex = row:CreateTexture(nil, "OVERLAY")
+            tex:SetTexture(WHITE)
+            tex:Hide()
+            o[side] = tex
+        end
+        return o
+    end
+
+    local function showOutline(row, shown)
+        local o = row.outline
+        if shown then
+            local px = onePixel(row)
+            for _, side in ipairs(OUTLINE_SIDES) do o[side]:ClearAllPoints() end
+            o.top:SetPoint("TOPLEFT", px, -px)
+            o.top:SetPoint("TOPRIGHT", -px, -px)
+            o.top:SetHeight(px)
+            o.bottom:SetPoint("BOTTOMLEFT", px, px)
+            o.bottom:SetPoint("BOTTOMRIGHT", -px, px)
+            o.bottom:SetHeight(px)
+            o.left:SetPoint("TOPLEFT", px, -px)
+            o.left:SetPoint("BOTTOMLEFT", px, px)
+            o.left:SetWidth(px)
+            o.right:SetPoint("TOPRIGHT", -px, -px)
+            o.right:SetPoint("BOTTOMRIGHT", -px, px)
+            o.right:SetWidth(px)
+        end
+        for _, side in ipairs(OUTLINE_SIDES) do
+            if shown then o[side]:SetVertexColor(unpack(C.red)) end
+            o[side]:SetShown(shown)
+        end
+    end
+
     local function createRow(index)
         local row = CreateFrame("Button", nil, sc, "BackdropTemplate")
         row:SetHeight(SIDE_ROW - 2)
@@ -937,6 +1013,7 @@ local function buildSideList(parent, onPick)
         row:SetPoint("TOPLEFT", sc, "TOPLEFT", 0, -(index - 1) * SIDE_ROW)
         row:SetPoint("TOPRIGHT", sc, "TOPRIGHT", 0, -(index - 1) * SIDE_ROW)
         applyBackdrop(row, 1, C.panelDeep, { 0, 0, 0, 0 })
+        row.outline = createOutline(row)
 
         local icon = row:CreateTexture(nil, "ARTWORK")
         icon:SetSize(SIDE_ROW - 8, SIDE_ROW - 8)
@@ -962,12 +1039,8 @@ local function buildSideList(parent, onPick)
         row:SetScript("OnClick", function(self)
             if self.setName and onPick then onPick(self.setName) end
         end)
-        row:SetScript("OnEnter", function(self)
-            UI.tintBorder(self, C.red)
-        end)
-        row:SetScript("OnLeave", function(self)
-            self:SetBackdropBorderColor(0, 0, 0, 0)
-        end)
+        row:SetScript("OnEnter", function(self) showOutline(self, true)  end)
+        row:SetScript("OnLeave", function(self) showOutline(self, false) end)
 
         row:RegisterForDrag("LeftButton")
         row:SetScript("OnDragStart", function(self)
@@ -1090,6 +1163,87 @@ local function buildSideList(parent, onPick)
     return panel
 end
 
+-- ── Auto re-equip panel ──────────────────────────────────────────────────────
+-- The right-hand twin of the set list: which slots put their previous item back
+-- on once the one worn in them has been used. Nothing is decided here — every
+-- box writes a setting ItemRackAutoSwap.lua acts on.
+local function buildAutoPanel(parent)
+    local panel = CreateFrame("Frame", nil, parent, "BackdropTemplate")
+    panel:SetWidth(AUTO_W)
+    panel:SetPoint("TOPLEFT", parent, "TOPRIGHT", 2, 0)
+    panel:SetPoint("BOTTOMLEFT", parent, "BOTTOMRIGHT", 2, 0)
+    applyBackdrop(panel, 1, C.panelBG, C.tabBorder)
+    -- Same reason as the set list: this hangs outside the editor window's rect,
+    -- so without a mouse of its own the cursor falls through to whatever is
+    -- behind — including the on-screen buttons, which would pop their menus open.
+    panel:EnableMouse(true)
+    panel:Hide()
+
+    -- Every box reads its own setting, so the panel refreshes as one list rather
+    -- than each control knowing when to look again.
+    local boxes = {}
+
+    local header = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    header:SetPoint("TOPLEFT", 8, -8)
+    header:SetText("Auto Re-Equip")
+    UI.tint(header, C.red)
+
+    local hint = panel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    hint:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -2)
+    hint:SetWidth(AUTO_W - 16)
+    hint:SetJustifyH("LEFT")
+    hint:SetText("Put your gear back on after a worn item is used and goes on cooldown. "
+        .. "Nothing can be swapped in combat, so one that comes due mid-fight waits for the end of it.")
+
+    local gadgetHdr = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    gadgetHdr:SetPoint("TOPLEFT", hint, "BOTTOMLEFT", 0, -10)
+    gadgetHdr:SetText("Gadgets")
+    UI.tint(gadgetHdr, C.red)
+
+    -- Rows chain off whatever came before them, so the two blocks below are the
+    -- same loop twice and neither needs to know the other's height. `gap` is the
+    -- breathing room under a header; rows sit straight against each other.
+    local function addBox(prev, gap, label, desc, get, set)
+        local cb = createCheckbox(panel, label, AUTO_W - 16, desc)
+        cb:SetHeight(AUTO_ROW)
+        cb:SetPoint("TOPLEFT", prev, "BOTTOMLEFT", 0, -gap)
+        cb.OnChange = function(_, checked) set(checked) end
+        cb.Read = get
+        boxes[#boxes + 1] = cb
+        return cb
+    end
+
+    local prev, gap = gadgetHdr, 4
+    for _, def in ipairs(IR.AutoSwapGadgets) do
+        prev = addBox(prev, gap, def.label, def.desc,
+            function() return IR.AutoSwapGadgetEnabled(def.key) end,
+            function(on) IR.SetAutoSwapGadget(def.key, on) end)
+        gap = 0
+    end
+
+    local slotHdr = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    slotHdr:SetPoint("TOPLEFT", prev, "BOTTOMLEFT", 0, -10)
+    slotHdr:SetText("Any used item, by slot")
+    UI.tint(slotHdr, C.red)
+
+    prev, gap = slotHdr, 4
+    for _, slot in ipairs(IR.AutoSwapSlots) do
+        local real = IR.SlotInfo[slot].real
+        prev = addBox(prev, gap, real,
+            "Whenever the item worn in " .. real .. " is used and goes on cooldown, put back "
+            .. "whatever that slot held before it.",
+            function() return IR.AutoSwapSlotEnabled(slot) end,
+            function(on) IR.SetAutoSwapSlot(slot, on) end)
+        gap = 0
+    end
+
+    function panel:Refresh()
+        for _, cb in ipairs(boxes) do cb:SetChecked(cb.Read()) end
+    end
+
+    return panel
+end
+
 -- ── Button states ────────────────────────────────────────────────────────────
 
 function validateButtons()
@@ -1134,7 +1288,9 @@ function validateButtons()
         UI.tint(frame.bindLabel, C.textDim)
     else
         frame.bindLabel:SetText("Save the set first")
-        UI.tint(frame.bindLabel, C.textDim)
+        -- Red rather than dim: this is the one state where the row is asking for
+        -- something, since an unsaved set can't be bound.
+        UI.tint(frame.bindLabel, C.red)
     end
 end
 
@@ -1826,15 +1982,57 @@ local function buildFrame()
     end)
     sideToggle:HookScript("OnLeave", function() GameTooltip:Hide() end)
 
+    -- ── Slide-out auto re-equip panel, bottom-right ──────────────────────────
+    local autoPanel = buildAutoPanel(f)
+    f.autoPanel = autoPanel
+
+    local autoToggle = flatButton(f, ">", 22, 22)
+    autoToggle:SetPoint("BOTTOMRIGHT", -PAD, PAD)
+
+    local function applyAutoPanel(open)
+        getData().autoPanelOpen = open
+        autoToggle.label:SetText(open and "<" or ">")
+        if open then
+            autoPanel:Show()
+            autoPanel:Refresh()
+        else
+            autoPanel:Hide()
+        end
+    end
+    f.applyAutoPanel = applyAutoPanel
+
+    autoToggle:SetScript("OnClick", function()
+        applyAutoPanel(not autoPanel:IsShown())
+    end)
+    autoToggle:HookScript("OnEnter", function(self)
+        IR.OnTooltip(self, "Auto Re-Equip",
+            "Which slots put their previous item back on once the one worn in them has been used: "
+            .. "rocket boots, a rocket helmet, or any on-use armour you like.")
+    end)
+    autoToggle:HookScript("OnLeave", function() GameTooltip:Hide() end)
+
     -- ── Centre column ────────────────────────────────────────────────────────
     local center = CreateFrame("Frame", nil, f)
     center:SetPoint("TOPLEFT", f, "TOPLEFT", PAD + COL_STEP + 6,
         -(HEADER_H + TABROW_H + TOPBAR_H + BINDROW_H + PAD))
     center:SetSize(CENTER_W, centerH)
 
+    -- Starts a set from scratch. Nothing is saved until Save, same as typing a
+    -- new name over a loaded set — this just drops what that set had ticked, so
+    -- the new one doesn't inherit it by accident.
+    local newBtn = flatButton(center, "New", 50, 22)
+    newBtn:SetPoint("TOPRIGHT")
+    newBtn:HookScript("OnEnter", function(self)
+        IR.OnTooltip(self, "New Set",
+            "Clear the editor to start a new set: type its name, click the slots it should "
+            .. "equip, pick an icon, then Save.")
+    end)
+    newBtn:HookScript("OnLeave", function() GameTooltip:Hide() end)
+
     local nameBox = CreateFrame("EditBox", nil, center, "BackdropTemplate")
-    nameBox:SetSize(CENTER_W, 22)
+    nameBox:SetHeight(22)
     nameBox:SetPoint("TOPLEFT")
+    nameBox:SetPoint("RIGHT", newBtn, "LEFT", -6, 0)
     nameBox:SetAutoFocus(false)
     nameBox:SetFontObject("GameFontHighlightSmall")
     nameBox:SetTextInsets(6, 6, 0, 0)
@@ -1857,6 +2055,13 @@ local function buildFrame()
     nameBox:SetScript("OnEditFocusLost", syncHint)
     nameBox:SetScript("OnEscapePressed", nameBox.ClearFocus)
     nameBox:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+
+    newBtn:SetScript("OnClick", function()
+        IR.HideMenu()
+        editor.selectedIcon = IR.DEFAULT_SET_ICON
+        loadSet(nil)
+        nameBox:SetFocus()
+    end)
 
     -- Icon search, sitting directly above the grid it filters.
     local searchBox = CreateFrame("EditBox", nil, center, "BackdropTemplate")
@@ -2021,6 +2226,42 @@ local function buildFrame()
     condDesc:SetJustifyH("LEFT")
     UI.tint(condDesc, C.textGrey)
 
+    -- A conditional's own ticks (Lost World Buffs' buffs) sit under its
+    -- description in two columns, filled top-down. One grid per conditional,
+    -- built the first time it's picked. Ticking edits the working copy; Save
+    -- writes it along with the slots.
+    local OPT_ROW  = 18
+    local OPT_UP   = { 0.29, 0.87, 0.50 }   -- the "holding" green of the readout
+    local optGrids = {}
+
+    local function optionGrid(def)
+        if not (def and def.options) then return nil end
+        if optGrids[def.key] then return optGrids[def.key] end
+
+        local grid = CreateFrame("Frame", nil, condBody)
+        grid:SetPoint("TOPLEFT", condDesc, "BOTTOMLEFT", 0, -8)
+        grid:SetPoint("RIGHT", -10, 0)
+        local colW = math.floor((CENTER_W - 20) / 2)
+        local rows = math.ceil(#def.options / 2)
+        grid:SetHeight(rows * OPT_ROW)
+        grid.boxes = {}
+        for i, opt in ipairs(def.options) do
+            local cb = createCheckbox(grid, opt.short, colW, opt.name)
+            cb:SetHeight(OPT_ROW)
+            cb.text:SetFontObject(GameFontNormalSmall)
+            UI.tint(cb.text, C.textWhite)
+            cb:SetPoint("TOPLEFT", math.floor((i - 1) / rows) * colW, -((i - 1) % rows) * OPT_ROW)
+            cb.key = opt.key
+            cb.OnChange = function(_, checked)
+                editor.condOpts[opt.key] = checked or nil
+                condPanel.throttle = 1
+            end
+            grid.boxes[i] = cb
+        end
+        optGrids[def.key] = grid
+        return grid
+    end
+
     -- Reads live rather than on a refresh: applying a stone is exactly the moment
     -- someone wants to see this flip, and there's no event that says so.
     local condState = condBody:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -2028,9 +2269,10 @@ local function buildFrame()
     condState:SetPoint("RIGHT", -10, 0)
     condState:SetJustifyH("LEFT")
 
-    -- What the check is actually reading off your weapons. Shown whether or not
-    -- the conditional holds: "not holding" with the right stone on is otherwise a
-    -- dead end, and this turns it into a name that can be compared.
+    -- What the check is actually reading (your weapon enchants, your world
+    -- buffs). Shown whether or not the conditional holds: "not holding" with the
+    -- right stone on is otherwise a dead end, and this turns it into a name that
+    -- can be compared.
     local condEnchants = condBody:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     condEnchants:SetPoint("TOPLEFT", condState, "BOTTOMLEFT", 0, -4)
     condEnchants:SetPoint("RIGHT", -10, 0)
@@ -2056,12 +2298,23 @@ local function buildFrame()
         self.throttle = (self.throttle or 0) + elapsed
         if self.throttle < 1 then return end
         self.throttle = 0
-        local holds = editor.cond and IR.ConditionalHolds(editor.cond)
+        local def   = IR.GetConditional(editor.cond)
+        local holds = def and IR.ConditionalHolds(editor.cond, editor.condOpts)
         condState:SetText(holds and "Right now: |cff4ade80holding|r — this set's swaps apply."
                                 or  "Right now: |cff9aa0aanot holding|r — the set equips normally.")
-        condEnchants:SetText("Weapon enchants: "
-            .. (IR.WeaponEnchantName(16) or "none")
-            .. "  |  " .. (IR.WeaponEnchantName(17) or "none"))
+        condEnchants:SetText(def and def.readout and def.readout(def) or "")
+        -- Lights the options that are on you right now, so which tick is keeping
+        -- the conditional from holding can be read straight off the grid.
+        local grid = def and optGrids[def.key]
+        if grid and def.optionUp then
+            for _, cb in ipairs(grid.boxes) do
+                if def.optionUp(def, cb.key) then
+                    cb.text:SetTextColor(unpack(OPT_UP))
+                else
+                    UI.tint(cb.text, C.textWhite)
+                end
+            end
+        end
     end)
 
     -- Everything on the page that follows from which set and which conditional
@@ -2072,9 +2325,21 @@ local function buildFrame()
         condTitle:SetText(def and def.label or "No conditional selected")
         condDesc:SetText(def and def.desc or "")
 
-        local setname = currentName()
-        local set     = DB().sets[setname]
-        local saved   = set and set.conditionals and set.conditionals[editor.cond]
+        local grid = optionGrid(def)
+        for _, g in pairs(optGrids) do g:SetShown(g == grid) end
+        if grid then
+            for _, cb in ipairs(grid.boxes) do
+                cb:SetChecked(editor.condOpts and editor.condOpts[cb.key])
+            end
+        end
+        condState:ClearAllPoints()
+        condState:SetPoint("TOPLEFT", grid or condDesc, "BOTTOMLEFT", 0, -10)
+        condState:SetPoint("RIGHT", -10, 0)
+
+        local setname   = currentName()
+        local set       = DB().sets[setname]
+        local saved     = set and set.conditionals and set.conditionals[editor.cond]
+        local savedOpts = set and set.condOptions and set.condOptions[editor.cond]
 
         local count = 0
         for _ in pairs(saved or {}) do count = count + 1 end
@@ -2091,7 +2356,8 @@ local function buildFrame()
         end
 
         setButtonEnabled(condSaveBtn, (set and def) and true or false)
-        setButtonEnabled(condClearBtn, (saved and next(saved)) and true or false)
+        setButtonEnabled(condClearBtn,
+            ((saved and next(saved)) or (savedOpts and next(savedOpts))) and true or false)
         -- Forces the readout rather than leaving the last conditional's answer up
         -- until the next tick.
         condPanel.throttle = 1
@@ -2221,6 +2487,9 @@ local function buildFrame()
         editor.iconOffset = 0
         searchBox:SetText("")
         applySideList(getData().setListOpen ~= false)
+        -- Closed until asked for, unlike the set list: it's a page of settings
+        -- most sets never need, not part of editing one.
+        applyAutoPanel(getData().autoPanelOpen and true or false)
         -- Before the load below: it decides whether that load reads the set's own
         -- gear or a conditional's overrides.
         selectPage(f.activeTab or "create")

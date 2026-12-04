@@ -88,6 +88,12 @@ local function auraRowDefaults(opts)
         showTimer   = false,
         showStacks  = true,
         timerSize   = 9,
+        -- Off: the client's own cooldown swipe starts fully dark and clears as the
+        -- timer counts down, which is what everyone's used to reading off a buff
+        -- icon. On reverses that — starts clear, darkens as it runs out — for
+        -- whoever finds "filling up with black" a plainer read on an enemy's plate
+        -- than "draining away".
+        reverseSwipe = false,
         borderSize  = 1,
         borderColor = { 0.00, 0.00, 0.00 },
         -- [key] = { id = <number|nil>, name = <string|nil>, enabled, duration,
@@ -153,6 +159,16 @@ local DEFAULTS = {
         levelFont         = { font = "Friz Quadrata TT" },
         guildFontEnabled  = false,
         guildFont         = { font = "Friz Quadrata TT" },
+        -- The two words on the cast bar. Unticked, both are sized to the bar's
+        -- own height rather than to anything in a block — a line of text on a
+        -- 10px bar has to fit it — and ticking one hands that job to its block,
+        -- size included. The countdown beside them is deliberately not in here:
+        -- it is a number sharing the bar with the name, and sizing it apart from
+        -- the bar is how it stops fitting.
+        castFontEnabled   = false,
+        castFont          = { font = "Friz Quadrata TT" },
+        castInterruptFontEnabled = false,
+        castInterruptFont        = { font = "Friz Quadrata TT" },
         borderSize   = 1,
         borderColor  = { 0.00, 0.00, 0.00 },
         bgColor      = { 0.08, 0.08, 0.10 },
@@ -178,6 +194,14 @@ local DEFAULTS = {
         -- like and wants asking for. Everything below it is sized and placed for
         -- the moment it is asked for.
         totEnabled     = false,
+        -- Which plates get the line. The split is the one the two unit tabs are
+        -- named for, so a friendly takes the same answer as its hostile counterpart
+        -- — the way every other per-unit-type setting in here works.
+        --
+        --   "all"     every plate.
+        --   "player"  enemy (and friendly) players only.
+        --   "npc"     enemy (and friendly) NPCs only.
+        totUnits       = "all",   -- "all" | "player" | "npc"
         -- The tick box governs the FACE alone: size, outline, offset and shadow
         -- are this line's own either way, because it sits over the world rather
         -- than on a bar and readability there is a different question. The
@@ -235,7 +259,11 @@ local DEFAULTS = {
         -- CVar-backed engine settings. Applied on login and whenever they
         -- change; deferred out of combat when the game refuses them.
         showEnemies  = true,
-        showFriends  = false,
+        -- nameplateShowFriendlyPlayers / nameplateShowFriendlyNPCs. Seeded from
+        -- the live CVars on first run (see the migration below), so these
+        -- defaults only reach a client that has neither.
+        showFriendlyPlayers = false,
+        showFriendlyNPCs    = false,
         showAll      = true,   -- show plates outside combat too
         maxDistance  = 20,     -- Classic Era caps this at 41 yards
         stacking     = true,   -- nameplateMotion: stacked instead of overlapping
@@ -254,14 +282,31 @@ local DEFAULTS = {
         -- stacking, at the cost of the name falling outside the clickable box.
         clickPadX    = 10,
         clickPadY    = 24,
+        -- Shares the Y pad out unevenly: positive puts more of it above the bar
+        -- than below. The client places the rect, so this lowers the bar inside it
+        -- rather than moving the box — the rect's height, and so stacking, is
+        -- untouched. Same WorldFrame units as the pad.
+        clickOffsetY = 0,
+        -- Friendly plates take no clicks at all, so one standing between you and
+        -- a mob can't steal the click. Covers every friendly plate, NPCs too —
+        -- the game's hit-test insets are per reaction, not per unit kind.
+        friendlyClickThrough = false,
+        -- `/denp targetlog`: prints every target change and what caused it. Kept
+        -- across reloads because the bug it hunts can take a whole raid to show.
+        targetLog = false,
 
-        -- Pins the engine's own distance and target scaling to 1, so this module's
-        -- settings are the only thing sizing a plate. On by default: the engine's
-        -- scaling compounds with ours.
+        -- Pins the engine's own distance scaling to 1, so this module's settings are
+        -- the only thing sizing a plate. On by default: the engine's scaling
+        -- compounds with ours. Target scaling isn't in it — see savedSelectedScale.
         constantSize = true,
         -- Snapshot of the scale CVars as they were before the pin, so unticking
         -- gives back what you had. Written by the engine, not a preference.
         savedScaleCVars = nil,
+        -- nameplateSelectedScale as it was before this module took it over. That
+        -- CVar IS the Target scale setting (the engine growing the target's base
+        -- plate is what grows its click box), so it is held with the pin on or off
+        -- and only handed back when the module is switched off.
+        savedSelectedScale = nil,
 
         -- The same for the engine's fading. The client dims every plate that isn't your
         -- target (nameplateNotSelectedAlpha, 0.5) and fades distant ones, on the BASE
@@ -273,9 +318,30 @@ local DEFAULTS = {
 
     enemyNPC = {
         enabled       = true,
+        -- Friendly NPCs drawn with this block too; off leaves them Blizzard's.
+        styleFriendly = true,
         width         = 180,
         height        = 22,
         scale         = 100,   -- %
+        -- A line across the bar at the execute threshold. "overlay" draws it over
+        -- the fill, so it's always there; "under" draws it between the backdrop
+        -- and the fill, so the fill hides it until health drops past it — the
+        -- line appearing IS the in-range signal. Off: it's a class-specific aid,
+        -- not something every plate needs.
+        executeMarker      = false,
+        executeMarkerMode  = "overlay",  -- a value from Data.EXECUTE_MARKER_MODES
+        executePercent     = 20,
+        executeMarkerWidth = 2,          -- whole screen pixels, whatever the scale
+        executeMarkerColor = { 1, 1, 1 },
+        executeMarkerAlpha = 100,        -- %
+        -- Hides the line until the unit's health is at or under the threshold.
+        executeMarkerInRangeOnly = false,
+        -- A soft fade either side of the line, in the line's colour, Plater-style.
+        -- Its strength is a share of the line's own opacity, so dimming the line
+        -- dims the glow with it.
+        executeMarkerGlow      = false,
+        executeMarkerGlowWidth = 4,      -- screen pixels, each side
+        executeMarkerGlowAlpha = 40,     -- % of the line's opacity
         -- Anything you can't attack loses the bar and keeps just a name — the same
         -- setting the enemyPlayer block has, and on for the same reason. This block
         -- takes every plate that isn't a player, which includes the ones standing
@@ -298,11 +364,28 @@ local DEFAULTS = {
         nameY         = 0,
         truncateName  = 15,    -- 0 = never truncate, else max characters
         showLevel     = true,
+        -- Placed with the same nine-way anchor the name and the guild use, and
+        -- INDEPENDENTLY of them. It starts above the bar's right end — the corner
+        -- the name isn't using — which is where it has always sat; nothing about it
+        -- is tied to where the name went any more.
+        levelSize      = 8,
+        levelPlacement = "aboveRight",  -- a value from Data.NAME_PLACEMENTS
+        levelX         = 0,
+        levelY         = 0,
         showHealthText = true,
-        healthFormat  = "bothBracket",  -- a value from Data.HEALTH_FORMATS below
-        healthTextAnchor = "RIGHT", -- LEFT | CENTER | RIGHT, against the bar
-        healthTextX   = 0,
-        healthTextY   = 0,
+        -- One health text per anchor along the bar (Data.HEALTH_TEXT_SLOTS), each
+        -- with its own format — a value from Data.HEALTH_FORMATS below, "none"
+        -- leaving the slot empty — and its own nudge. Only the right one ships
+        -- filled, which is where the single text always sat.
+        healthLeft    = "none",
+        healthLeftX   = 0,
+        healthLeftY   = 0,
+        healthCenter  = "none",
+        healthCenterX = 0,
+        healthCenterY = 0,
+        healthRight   = "bothBracket",
+        healthRightX  = 0,
+        healthRightY  = 0,
         showCastBar   = true,
         castHeight    = 10,
         castOffset    = 3,
@@ -311,16 +394,49 @@ local DEFAULTS = {
         castShowTimer = true,
         castColor     = { 0.90, 0.70, 0.15 },
         castChannelColor = { 0.35, 0.75, 0.95 },
+        -- The kick flash. A cast that is interrupted looks exactly like one that
+        -- finished — the bar simply stops being there — and which of the two
+        -- happened is the part worth knowing, so this holds the bar for a moment
+        -- in its own colour with one word on it. On by default for that reason.
+        castShowInterrupt  = true,
+        -- How long the flash stays up, in seconds, fade included — it spends the
+        -- last of this fading rather than blinking off, so the number stays the
+        -- answer to "when is it gone". Short on purpose: it is a note about a cast
+        -- that is already over, sitting where the next one draws. A new cast clears
+        -- it early whatever this is set to.
+        castInterruptHold  = 1,
+        castInterruptColor = { 0.85, 0.15, 0.15 },
+        -- Runs the target-of-target element on this unit type's own settings
+        -- instead of the general block's. The block those settings live in
+        -- (`tot`) is NOT shipped: it is created the first time the settings page
+        -- asks for it, copied from the general block as it stands then, so
+        -- ticking this changes nothing until something under it is moved.
+        -- Unticking hands the general settings back and keeps the copy for next
+        -- time, the way the font blocks work.
+        totOverride   = false,
     },
 
     enemyPlayer = {
         enabled       = true,
+        -- Friendly players drawn with this block too; off leaves them Blizzard's.
+        styleFriendly = true,
         -- The same rect as an enemy NPC's. Two plate sizes on screen at once
         -- reads as two addons, and in the open world the players and the mobs
         -- are stood among each other.
         width         = 180,
         height        = 22,
         scale         = 100,
+        -- See enemyNPC.
+        executeMarker      = false,
+        executeMarkerMode  = "overlay",
+        executePercent     = 20,
+        executeMarkerWidth = 2,
+        executeMarkerColor = { 1, 1, 1 },
+        executeMarkerAlpha = 100,
+        executeMarkerInRangeOnly = false,
+        executeMarkerGlow      = false,
+        executeMarkerGlowWidth = 4,
+        executeMarkerGlowAlpha = 40,
         classColor    = true,   -- health bar takes the class color
         classColorName = true,  -- so does the name text
         -- Their guild, drawn as <Guild Name> on a line of its own. Placed with the
@@ -351,11 +467,24 @@ local DEFAULTS = {
         nameY         = 0,
         truncateName  = 0,
         showLevel     = true,
+        -- Placed with the same nine-way anchor the name and the guild use, and
+        -- INDEPENDENTLY of them. It starts above the bar's right end — the corner
+        -- the name isn't using — which is where it has always sat; nothing about it
+        -- is tied to where the name went any more.
+        levelSize      = 10,
+        levelPlacement = "aboveRight",  -- a value from Data.NAME_PLACEMENTS
+        levelX         = 0,
+        levelY         = 0,
         showHealthText = true,
-        healthFormat  = "percent",
-        healthTextAnchor = "RIGHT",
-        healthTextX   = 0,
-        healthTextY   = 0,
+        healthLeft    = "none",
+        healthLeftX   = 0,
+        healthLeftY   = 0,
+        healthCenter  = "none",
+        healthCenterX = 0,
+        healthCenterY = 0,
+        healthRight   = "percent",
+        healthRightX  = 0,
+        healthRightY  = 0,
         showCastBar   = true,
         castHeight    = 10,
         castOffset    = 3,
@@ -364,9 +493,31 @@ local DEFAULTS = {
         castShowTimer = true,
         castColor     = { 0.90, 0.70, 0.15 },
         castChannelColor = { 0.35, 0.75, 0.95 },
+        -- The kick flash. A cast that is interrupted looks exactly like one that
+        -- finished — the bar simply stops being there — and which of the two
+        -- happened is the part worth knowing, so this holds the bar for a moment
+        -- in its own colour with one word on it. On by default for that reason.
+        castShowInterrupt  = true,
+        -- How long the flash stays up, in seconds, fade included — it spends the
+        -- last of this fading rather than blinking off, so the number stays the
+        -- answer to "when is it gone". Short on purpose: it is a note about a cast
+        -- that is already over, sitting where the next one draws. A new cast clears
+        -- it early whatever this is set to.
+        castInterruptHold  = 1,
+        castInterruptColor = { 0.85, 0.15, 0.15 },
+        -- Runs the target-of-target element on this unit type's own settings
+        -- instead of the general block's. The block those settings live in
+        -- (`tot`) is NOT shipped: it is created the first time the settings page
+        -- asks for it, copied from the general block as it stands then, so
+        -- ticking this changes nothing until something under it is moved.
+        -- Unticking hands the general settings back and keeps the copy for next
+        -- time, the way the font blocks work.
+        totOverride   = false,
     },
 
     threat = {
+        -- On, and the half of the pair that ships on — see the armor block below
+        -- for why only one of the two can be.
         enabled             = true,
         tankMode            = false,
         -- Only recolor mobs that are fighting YOU or your group. Everything else
@@ -398,6 +549,80 @@ local DEFAULTS = {
             friendly = { 0.20, 0.75, 0.25 },
             tapped   = { 0.50, 0.50, 0.50 },
         },
+    },
+
+    -- ── Armor debuff coloring ────────────────────────────────────────────────
+    -- The sibling of the block above, and the second way a plate can be
+    -- recoloured: by how much of the mob's armor has been stripped off it.
+    -- Sunder Armor's stacks, Expose Armor, Faerie Fire and Curse of
+    -- Recklessness are the four debuffs that do it in Era, and the bar runs
+    -- from `empty` (none of it off) through `mid` to `full` (all of it) as they
+    -- land — so "is the boss at five sunders yet" is answered by the colour of
+    -- its plate rather than by squinting at a stack count.
+    --
+    -- Off by default, because it needs a figure for the mob's own armor to
+    -- measure against and nothing in the client will state one — see baseArmor.
+    --
+    -- One or the other with `threat.enabled`, never both: a bar has one colour,
+    -- and two ways of deciding it would come down to whichever the engine
+    -- happened to check first. Each switch turns the other off (the settings
+    -- page does it as you click; Armor.gradientColor is what makes it true of a
+    -- profile edited outside it, by standing down while threat colouring is on).
+    armor = {
+        enabled          = false,
+        -- The one plate this block has to arbitrate for itself: one wearing BOTH
+        -- a hand-tagged NPC colour and a readable armor state. Off, so the
+        -- colour you tagged deliberately is the one that wins.
+        overrideNpcColor = false,
+        colors = {
+            empty = { 0.90, 0.15, 0.15 },
+            mid   = { 0.95, 0.80, 0.20 },
+            full  = { 0.25, 0.80, 0.35 },
+        },
+        -- Armor points each debuff takes off, at max rank. Settings rather than
+        -- constants because the rank actually being cast is the raid's business,
+        -- not this addon's — a group sundering at rank 3 wants 360 here.
+        sunderPerStack  = 450,
+        exposeArmorFlat = 2550,
+        faerieFireFlat  = 505,
+        curseReckFlat   = 640,
+        -- What that total is measured AGAINST. No API states a creature's
+        -- armor, so this is a hand-filled table of the ones worth knowing,
+        -- keyed by the only two things a plate can say about a mob for free:
+        -- the class the client gives it and its level. 61-63 are raid bosses.
+        --
+        -- [-1] is the level UnitLevel gives for a mob it won't state one for —
+        -- the skull, anything more than ten levels above you, which at 60 is
+        -- every 63 in the game. It carries each class's 63 figure, so a boss
+        -- reading ?? is measured against the same number as one reading 63
+        -- rather than dropping off the table for the sake of its level text.
+        --
+        -- Deliberately not editable from the settings page: it is a table two
+        -- levels deep holding a dozen hand-picked fights, and an add/remove
+        -- editor for it would be more machinery than the thing it edits. The
+        -- page says where to edit it instead.
+        baseArmor = {
+            WARRIOR = { [53] = 3500, [54] = 3500, [60] = 3566, [61] = 3622, [62] = 3677, [63] = 3731, [-1] = 3731 },
+            PALADIN = { [60] = 2876, [61] = 2921, [62] = 2965, [63] = 3009, [-1] = 3009 },
+            MAGE    = { [53] = 1500, [54] = 1500, [60] = 1798, [61] = 1826, [62] = 1854, [63] = 1882, [-1] = 1882 },
+        },
+        -- Anything the table above doesn't name has no armor figure at all and
+        -- so gets no gradient — which is most of what you meet. Ticking this
+        -- measures those against one number instead, so trash says something
+        -- too. Approximately, which is why it ships off.
+        useDefaultArmor = false,
+        defaultArmor    = 3500,
+        -- Somewhere to actually watch this work. The gradient needs a mob with
+        -- a known armor figure AND a raid stripping it, which outside a raid is
+        -- nowhere: this hands every mob in a level band the same figure instead,
+        -- whatever its own would be. The shipped band is the Stockades — levels
+        -- 24-28, a warrior with Sunder Armor, and a dungeon you can walk into
+        -- alone. Checked BEFORE baseArmor and the fallback, since a real figure
+        -- for a level in the band would defeat the point of switching it on.
+        testMode     = false,
+        testMinLevel = 24,
+        testMaxLevel = 28,
+        testArmor    = 3500,
     },
 
     target = {
@@ -598,6 +823,93 @@ addon.Font.MigrateBlock(nameplateGeneral, "guildFont")
 addon.Font.MigrateBlock(nameplateGeneral, "totFont",
     { size = "totSize", outline = "totOutline", x = "totX", y = "totY" })
 
+-- The level text used to be drawn at the name's size, with no placement of its
+-- own. Now that it has both, a profile that had turned the name size up would
+-- have the level snap back to the shipped 8/10 at the next login — so the size
+-- it was actually being drawn at is carried across before the defaults are
+-- merged. Only written where the user had chosen a name size AND has no level
+-- size yet, which makes it a no-op on every run after the first.
+addon.RegisterMigration(function(prof)
+    local settings = prof.settings
+    local d = type(settings) == "table" and settings.nameplates or nil
+    if type(d) ~= "table" then return end
+    for _, key in ipairs({ "enemyNPC", "enemyPlayer" }) do
+        local grp = d[key]
+        if type(grp) == "table" and grp.levelSize == nil and tonumber(grp.nameSize) then
+            grp.levelSize = tonumber(grp.nameSize)
+        end
+    end
+end)
+
+-- One health text with a format and an anchor became three, one per anchor. The
+-- old text moves into the slot it was anchored to, nudge and all, and the other
+-- two start empty, so the first login after the split draws what the last one
+-- did. A missing old format means the value that shipped for that unit type.
+-- Only fills slots none of which are saved yet; the old keys go either way.
+addon.RegisterMigration(function(prof)
+    local settings = prof.settings
+    local d = type(settings) == "table" and settings.nameplates or nil
+    if type(d) ~= "table" then return end
+    for key, oldFormat in pairs({ enemyNPC = "bothBracket", enemyPlayer = "percent" }) do
+        local grp = d[key]
+        if type(grp) == "table" and (grp.healthFormat ~= nil or grp.healthTextAnchor ~= nil
+                or grp.healthTextX ~= nil or grp.healthTextY ~= nil) then
+            if grp.healthLeft == nil and grp.healthCenter == nil and grp.healthRight == nil then
+                local slot = ({ LEFT = "Left", CENTER = "Center" })[grp.healthTextAnchor] or "Right"
+                grp.healthLeft, grp.healthCenter, grp.healthRight = "none", "none", "none"
+                grp["health" .. slot]        = grp.healthFormat or oldFormat
+                grp["health" .. slot .. "X"] = grp.healthTextX
+                grp["health" .. slot .. "Y"] = grp.healthTextY
+            end
+            grp.healthFormat, grp.healthTextAnchor = nil, nil
+            grp.healthTextX, grp.healthTextY = nil, nil
+        end
+    end
+end)
+
+-- "Show friendly nameplates" split into players and NPCs. The old key only ever
+-- wrote nameplateShowFriends, which 11509 doesn't show friendly players by, so
+-- the CVars themselves are what the screen has been showing: seeding from them
+-- means nothing appears or vanishes on the first login after the split. The old
+-- key is the fallback for a client without the per-kind CVars.
+addon.RegisterMigration(function(prof)
+    local settings = prof.settings
+    local d = type(settings) == "table" and settings.nameplates or nil
+    local g = type(d) == "table" and d.general or nil
+    if type(g) ~= "table" then return end
+    for key, cvar in pairs({ showFriendlyPlayers = "nameplateShowFriendlyPlayers",
+                             showFriendlyNPCs    = "nameplateShowFriendlyNPCs" }) do
+        if g[key] == nil then
+            local live = GetCVar(cvar)
+            if live ~= nil then
+                g[key] = live == "1"
+            elseif g.showFriends ~= nil then
+                g[key] = g.showFriends and true or false
+            end
+        end
+    end
+    g.showFriends = nil
+end)
+
+-- Three indicator presets were removed. A profile still naming one keeps a
+-- setting that resolves to nothing: the engine draws no ornament for a name it
+-- cannot find, and the picker has no row to show as chosen, so the page and the
+-- screen agree only in showing nothing. Rewritten to the shipped default rather
+-- than to "None" — the stored choice said an ornament was wanted, just not one
+-- of these.
+local REMOVED_INDICATORS = {
+    ["Magneto"] = true, ["Golden"] = true, ["Ornament Gray"] = true,
+}
+
+addon.RegisterMigration(function(prof)
+    local settings = prof.settings
+    local d = type(settings) == "table" and settings.nameplates or nil
+    local t = type(d) == "table" and d.target or nil
+    if type(t) == "table" and REMOVED_INDICATORS[t.indicator] then
+        t.indicator = DEFAULTS.target.indicator
+    end
+end)
+
 -- This module is why profile exports got unwieldy: a raid night's worth of
 -- learned auras and auto-detected mobs is local discovery, and it outweighed
 -- the actual settings five to one. So an exported profile carries only what the
@@ -643,6 +955,33 @@ if addon.RegisterExportPruner and addon.RegisterImportFiller then
     end)
 end
 
+-- ── Armor debuffs ────────────────────────────────────────────────────────────
+-- Which debuff on a plate takes armor off it, for the gradient the `armor`
+-- block above drives. Spell IDs rather than names: every rank of all four is
+-- listed here, so the match works on a client in any language — a name list
+-- would only work in English and would still miss the ranks it hadn't spelled.
+--
+-- The VALUE is which of the four settings the amount comes from, not the amount
+-- itself: how much a rank takes off is the user's to set, and the engine reads
+-- it per plate.
+local ARMOR_DEBUFFS = {}
+local function armorDebuff(kind, ids)
+    for _, id in ipairs(ids) do ARMOR_DEBUFFS[id] = kind end
+end
+
+armorDebuff("sunder", { 7386, 7405, 8380, 11596, 11597, 25225 })
+armorDebuff("expose", { 8647, 8649, 8650, 11197, 11198 })
+-- The druid spell and its feral-form twin, which is a separate spell applying
+-- the same debuff.
+armorDebuff("faerie", { 770, 778, 9749, 9907, 16857, 17390, 17391, 17392 })
+armorDebuff("curse",  { 704, 7658, 7659, 11717 })
+
+-- nil for everything else, which is the answer the engine's scan wants: it runs
+-- over every debuff on the unit and this is the test for "does this one count".
+function Data.ArmorDebuffKind(spellID)
+    return spellID and ARMOR_DEBUFFS[spellID] or nil
+end
+
 -- ── Health text formats ──────────────────────────────────────────────────────
 -- One ordered list drives both the dropdown and the engine, so a format can't
 -- exist in one and not the other. The label IS the example, since the six differ
@@ -666,6 +1005,41 @@ Data.HEALTH_FORMATS = {
 Data.HEALTH_FORMAT_BY_VALUE = {}
 for _, e in ipairs(Data.HEALTH_FORMATS) do
     Data.HEALTH_FORMAT_BY_VALUE[e.value] = e
+end
+
+-- The three health texts, left to right along the bar. `point` is both the
+-- anchor and the justification, so a shortening number stays pinned to its
+-- edge; `edge` is the 2px inset that keeps text off the bar's outline. The
+-- setting keys are spelled out once here — `format`, `x`, `y` — rather than
+-- concatenated per health update.
+Data.HEALTH_TEXT_SLOTS = {
+    { key = "Left",   label = "Left",   point = "LEFT",   edge =  2 },
+    { key = "Center", label = "Centre", point = "CENTER", edge =  0 },
+    { key = "Right",  label = "Right",  point = "RIGHT",  edge = -2 },
+}
+for _, s in ipairs(Data.HEALTH_TEXT_SLOTS) do
+    s.format = "health" .. s.key
+    s.x, s.y = s.format .. "X", s.format .. "Y"
+end
+
+-- ── Execute range marker ─────────────────────────────────────────────────────
+-- Where the line sits in the bar's layer stack. The engine only needs `layer`,
+-- `sub` (the line) and `glowSub` (its glow, one under so the line draws over
+-- it): BACKGROUND 1-2 is over the backdrop (BACKGROUND 0) and under the fill,
+-- OVERLAY is over the fill and the hover highlight (ARTWORK 3). The first entry
+-- is the fallback for an unknown value.
+Data.EXECUTE_MARKER_MODES = {
+    { value = "overlay", label = "Over the health bar",  layer = "OVERLAY",    sub = 1, glowSub = 0 },
+    { value = "under",   label = "Under the health bar", layer = "BACKGROUND", sub = 2, glowSub = 1 },
+}
+
+-- The glow is the core addon's one-sided alpha ramp (opaque at its left edge,
+-- clear at its right), used as-is on the right of the line and mirrored on the
+-- left. Core's copy, since core is this addon's hard dependency.
+Data.EXECUTE_GLOW_TEXTURE = "Interface\\AddOns\\DrievsEssentials\\Textures\\Square_AlphaGradient.tga"
+Data.EXECUTE_MARKER_MODE_BY_VALUE = {}
+for _, e in ipairs(Data.EXECUTE_MARKER_MODES) do
+    Data.EXECUTE_MARKER_MODE_BY_VALUE[e.value] = e
 end
 
 -- ── Name placement ───────────────────────────────────────────────────────────
@@ -708,17 +1082,16 @@ end
 --
 -- Sizes are in the art's own units: `autoScale` measures against the bar height
 -- so proportions hold at any plate size, `scale` pins a fixed multiplier. Every
--- preset crops art the game ships, so no media files are needed — CNP's Arrow
--- presets are absent because they read .tga files from that addon's folder.
+-- preset but one crops art the game ships, so no media files are needed for
+-- it — CNP's Arrow presets were left out for exactly that reason, since they
+-- read .tga files from that addon's own folder.
+--
+-- "Double Arrows" is the exception: nothing Blizzard ships is a clean arrowhead,
+-- and Plater's own version of this indicator is custom art too, so there's no
+-- faithful way to build it out of an existing atlas. It ships as its own file,
+-- Textures\DoubleArrow.tga, referenced the same way SwingTimer's spark texture
+-- is — see Data.TARGET_INDICATORS["Double Arrows"] below.
 Data.TARGET_INDICATORS = {
-    ["Magneto"] = {
-        path   = "Interface\\Artifacts\\RelicIconFrame",
-        coords = { {0, .5, 0, .5}, {0, .5, .5, 1}, {.5, 1, .5, 1}, {.5, 1, 0, .5} },
-        width = 8, height = 10,
-        autoScale = true,
-        x = 2, y = 2,
-    },
-
     ["Gray Bold"] = {
         path   = "Interface\\ContainerFrame\\UI-Icon-QuestBorder",
         coords = { {0, .5, 0, .5}, {0, .5, .5, 1}, {.5, 1, .5, 1}, {.5, 1, 0, .5} },
@@ -766,32 +1139,6 @@ Data.TARGET_INDICATORS = {
         x = 14, y = 0,
     },
 
-    ["Golden"] = {
-        path   = "Interface\\Artifacts\\Artifacts",
-        coords = {
-            {137/1024, (137 + 29)/1024, 920/1024, 978/1024},
-            {(137 + 30)/1024, 195/1024, 920/1024, 978/1024},
-        },
-        width = 8, height = 12,
-        wscale = 1, hscale = 1.2,
-        autoScale = true,
-        x = 0, y = 0,
-    },
-
-    ["Ornament Gray"] = {
-        path   = "Interface\\Challenges\\challenges-besttime-bg",
-        coords = {
-            { 89/512, 123/512, 0, 1},
-            {123/512,  89/512, 0, 1},
-        },
-        width = 8, height = 12,
-        alpha = 0.7,
-        wscale = 1, hscale = 1.2,
-        autoScale = true,
-        x = 0, y = 0,
-        color = "red",
-    },
-
     ["Epic"] = {
         path   = "Interface\\UNITPOWERBARALT\\WowUI_Horizontal_Frame",
         coords = {
@@ -804,18 +1151,41 @@ Data.TARGET_INDICATORS = {
         x = 3, y = 0,
         blend = "ADD",
     },
+
+    -- A soft-glow double chevron pointing at the bar from each side, in the
+    -- spirit of Plater's own preset of the same name — but the art is this
+    -- addon's own (two thick open chevron strokes plus a blurred glow pass, not
+    -- a copy of Plater's file), so the look is close rather than identical.
+    -- `coords` is the whole texture, unmirrored for the left piece and U-swapped
+    -- for the right — same trick as Epic/Ornament above.
+    -- Layout borrowed from Plater's own numbers for this preset, since that's
+    -- calibration rather than art: `wscale`/`hscale` stretch it into a tall
+    -- sliver rather than the square it's drawn as, and `x` sits most of the
+    -- piece outside the bar with the inner chevron's tip crossing onto it, the
+    -- same light overlap Ornament's own offset leaves. ADD blend is what makes a
+    -- glow read as one over a bar instead of a flat cutout.
+    ["Double Arrows"] = {
+        path   = "Interface\\AddOns\\DrievsEssentials_Nameplates\\Textures\\DoubleArrow.tga",
+        coords = { {0, 1, 0, 1}, {1, 0, 0, 1} },
+        width = 20, height = 20,
+        wscale = 1.5, hscale = 2,
+        autoScale = true,
+        x = 28, y = 0,
+        blend = "ADD",
+    },
 }
 
 -- pairs() has no order, and a picker that reshuffles itself every login is
 -- unusable. "None" is the real off switch, so it leads.
 Data.TARGET_INDICATOR_ORDER = {
     "None",
-    "Magneto", "Gray Bold", "Pins", "Silver",
-    "Ornament", "Golden", "Ornament Gray", "Epic",
+    "Gray Bold", "Pins", "Silver",
+    "Ornament", "Epic", "Double Arrows",
 }
 
--- Named preset colors. Only these two are used above; anything unrecognised
--- falls back to white.
+-- Named preset colors, for a preset that wants one through `color = "..."`.
+-- Nothing above claims one today, so every indicator takes white unless the
+-- user overrides it; anything unrecognised falls back to white too.
 Data.INDICATOR_COLORS = {
     white = { 1, 1, 1 },
     red   = { 1, 0, 0 },
@@ -1090,6 +1460,49 @@ local function copyDeep(src)
     local out = {}
     for k, v in pairs(src) do out[k] = copyDeep(v) end
     return out
+end
+
+-- ── Target of target, per unit type ──────────────────────────────────────────
+-- A unit type can run the whole target-of-target element on settings of its own
+-- rather than the general block's. It holds a full COPY rather than a sparse set
+-- of overrides, for two reasons: the element is read per plate at 10Hz and a
+-- per-field overlay would make every one of those reads ask two tables, and a
+-- half-filled block is the shape that leaves a settings page disagreeing with
+-- what is on screen.
+--
+-- `totUnits` is deliberately not among the keys. It is the general block's answer
+-- to "which unit types get this at all", and a unit type holding its own block
+-- has already answered that with its own `totEnabled`.
+Data.TOT_OVERRIDE_KEYS = {
+    "totEnabled",
+    "totFontEnabled", "totFont",
+    "totAlpha", "totAnchor",
+    "totColorMode", "totColor",
+    "totRampFull", "totRampMid", "totRampEmpty", "totSpentColor",
+    "totBarEnabled", "totBarGradient", "totBarTexture",
+    "totBarHeight", "totBarWidth", "totBarPlacement", "totBarX", "totBarY",
+}
+
+-- The block, seeded from the general one the first time it is asked for so an
+-- override starts out looking exactly like the thing it replaces. Seeded ONCE:
+-- after that it is the user's, and later changes to the general settings are not
+-- carried across — which is the whole difference between an override and a
+-- second copy of the same thing.
+--
+-- copyDeep rather than a shared reference: the colour swatches mutate their table
+-- in place, and a shared one would edit the general block through the override.
+function Data.TotOverrideBlock(grp, general)
+    if type(grp) ~= "table" then return nil end
+    if type(grp.tot) ~= "table" then
+        local out = {}
+        if type(general) == "table" then
+            for _, key in ipairs(Data.TOT_OVERRIDE_KEYS) do
+                out[key] = copyDeep(general[key])
+            end
+        end
+        grp.tot = out
+    end
+    return grp.tot
 end
 
 function Data.MigrateAuras()

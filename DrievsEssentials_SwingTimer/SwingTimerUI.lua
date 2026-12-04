@@ -38,6 +38,16 @@ local function apply()
     if addon.SwingTimer then addon.SwingTimer.applyLayout() end
 end
 
+-- The Ranged tab's bar is a separate engine with a settings block of its own.
+local function rtData()
+    addon.db.settings.rangedTimer = addon.db.settings.rangedTimer or {}
+    return addon.db.settings.rangedTimer
+end
+
+local function applyRanged()
+    if addon.RangedTimer then addon.RangedTimer.applyLayout() end
+end
+
 -- ── Row helpers ──────────────────────────────────────────────────────────────
 -- The general panel is a stack of [label][control] rows, so the two shapes it
 -- uses are built once here rather than spelled out a dozen times.
@@ -60,10 +70,11 @@ local function rowLabel(row, text)
     return lbl
 end
 
-local function colorRow(parent, above, dy, text, get, set, tipBody)
+-- `onChange` defaults to the melee bars; the Ranged tab passes its own.
+local function colorRow(parent, above, dy, text, get, set, tipBody, onChange)
     local row = makeRow(parent, above, dy)
     local lbl = rowLabel(row, text)
-    local sw  = createColorSwatch(row, get, set, apply, { hover = true })
+    local sw  = createColorSwatch(row, get, set, onChange or apply, { hover = true })
     sw:SetPoint("LEFT", lbl, "RIGHT", 10, 0)
     attachTooltip(sw, text, tipBody)
     row.swatch = sw
@@ -73,7 +84,7 @@ end
 local function stepperRow(parent, above, dy, text, opts)
     local row = makeRow(parent, above, dy)
     local lbl = rowLabel(row, text)
-    opts.onChange  = apply
+    opts.onChange  = opts.onChange or apply
     opts.valueWidth = opts.valueWidth or 34
     local stepper = buildStepper(row, opts)
     stepper:SetPoint("LEFT", lbl, "RIGHT", 10, 0)
@@ -108,13 +119,14 @@ local function sectionHeader(panel, above, dy, text)
 end
 
 -- Returns the block (to anchor whatever follows) and a refresh function the
--- panel's own refresh calls.
-local function fontSection(panel, above, title, key)
+-- panel's own refresh calls. `get` and `onChange` default to the melee bars'
+-- block under `key`.
+local function fontSection(panel, above, title, key, get, onChange)
     local box = buildFontOptions(panel, {
         title      = title,
         defaults   = FONT_DEFAULT,
-        get        = function() return fontData(key) end,
-        onChange   = apply,
+        get        = get or function() return fontData(key) end,
+        onChange   = onChange or apply,
         labelWidth = LABEL_W,
         sizeMax    = 40,
     })
@@ -150,8 +162,38 @@ local function buildGeneralPanel(parent)
     moveBtn:SetPoint("TOPLEFT", enableCB, "BOTTOMLEFT", 0, -10)
     moveBtn:SetScript("OnClick", function() UI.EnterMoveMode({ addon.SwingTimer }) end)
 
+    -- ── Classes ─────────────────────────────────────────────────────────────
+    -- A 3x3 grid filled column by column. The grid frame only exists to give the
+    -- Size header below a bottom edge to anchor to.
+    local CLASS_COL_W, CLASS_ROW_H, CLASS_PER_COL = 110, 24, 3
+    local classGrid = CreateFrame("Frame", nil, panel)
+    classGrid:SetSize(CLASS_COL_W * 3, CLASS_ROW_H * CLASS_PER_COL - 4)
+    classGrid:SetPoint("TOPLEFT", moveBtn, "BOTTOMLEFT", 0, -12)
+
+    local classCBs = {}
+    for i, class in ipairs(addon.CLASSES or {}) do
+        local token = class.token
+        local cb = createCheckbox(panel, class.label, CLASS_COL_W - 10,
+            ("Show the swing timer on %s characters. Untick every other class to "
+                .. "have it on this one alone."):format(class.label))
+        cb:SetPoint("TOPLEFT", classGrid, "TOPLEFT",
+            math.floor((i - 1) / CLASS_PER_COL) * CLASS_COL_W,
+            -((i - 1) % CLASS_PER_COL) * CLASS_ROW_H)
+        local cc = RAID_CLASS_COLORS and RAID_CLASS_COLORS[token]
+        if cc then cb.text:SetTextColor(cc.r, cc.g, cc.b) end
+        cb.OnChange = function(_, checked)
+            local d = stData()
+            d.classes = d.classes or {}
+            -- false, not nil: every class is ticked by default, and applyDefaults
+            -- would tick a cleared one straight back at the next login.
+            d.classes[token] = checked
+            if addon.SwingTimer then addon.SwingTimer.applyAll() end
+        end
+        classCBs[token] = cb
+    end
+
     -- ── Size ────────────────────────────────────────────────────────────────
-    local sizeHeader = sectionHeader(panel, moveBtn, -22, "Size")
+    local sizeHeader = sectionHeader(panel, classGrid, -22, "Size")
 
     local widthRow = stepperRow(panel, sizeHeader, -12, "Width:", {
         min = 60, max = 600, step = 10,
@@ -174,65 +216,8 @@ local function buildGeneralPanel(parent)
         "Gap between the mainhand and offhand bars. 0 puts them flush against "
             .. "each other with nothing drawn in between.")
 
-    -- ── Text ────────────────────────────────────────────────────────────────
-    local textHeader = sectionHeader(panel, padRow, -22, "Text")
-
-    local timerCB = createCheckbox(panel, "Show time until next attack", 300,
-        "Seconds remaining, on the right of each bar.")
-    timerCB:SetPoint("TOPLEFT", textHeader, "BOTTOMLEFT", 0, -12)
-    timerCB.OnChange = function(_, checked)
-        stData().showTimer = checked
-        apply()
-    end
-
-    local timerCombatCB = createCheckbox(panel, "Only show the timer in combat", 300,
-        "Hides the countdown out of combat, leaving the bars themselves alone. "
-            .. "Edit Mode always shows it.")
-    timerCombatCB:SetPoint("TOPLEFT", timerCB, "BOTTOMLEFT", 0, -8)
-    timerCombatCB.OnChange = function(_, checked)
-        stData().timerCombatOnly = checked
-        apply()
-    end
-
-    local timerZeroCB = createCheckbox(panel, "Hide the timer at zero", 300,
-        "Blanks the countdown once it reaches 0.0 — while the swing is ready and "
-            .. "there is nothing to count down to.")
-    timerZeroCB:SetPoint("TOPLEFT", timerCombatCB, "BOTTOMLEFT", 0, -8)
-    timerZeroCB.OnChange = function(_, checked)
-        stData().timerHideZero = checked
-        apply()
-    end
-
-    local labelCB = createCheckbox(panel, "Show Mainhand / Offhand labels", 300,
-        "Which hand each bar belongs to, on the left of the bar.")
-    labelCB:SetPoint("TOPLEFT", timerZeroCB, "BOTTOMLEFT", 0, -8)
-    labelCB.OnChange = function(_, checked)
-        stData().showLabel = checked
-        apply()
-    end
-
-    -- Label reads the engine's constant so the two can't drift apart.
-    local previewSecs = (addon.SwingTimer and addon.SwingTimer.previewSeconds) or 20
-    local previewBtn = flatButton(panel, "Preview text (" .. previewSecs .. "s)", 150, 22)
-    previewBtn:SetPoint("TOPLEFT", labelCB, "BOTTOMLEFT", 0, -12)
-    previewBtn:SetScript("OnClick", function()
-        if addon.SwingTimer then addon.SwingTimer.previewText() end
-    end)
-    attachTooltip(previewBtn, "Preview text",
-        { "Forces both strings on for 20 seconds and treats the bars as though "
-            .. "you were in combat, so the font and offset settings can be judged "
-            .. "without going and finding something to hit.",
-          "Overrides the three toggles above and the out-of-combat opacity. "
-            .. "Clicking again restarts the 20 seconds. The swing timer has to be "
-            .. "enabled for there to be anything to preview." })
-
-    local timerFontEnd, refreshTimerFont =
-        fontSection(panel, previewBtn, "Timer text", "timerFont")
-    local labelFontEnd, refreshLabelFont =
-        fontSection(panel, timerFontEnd, "Mainhand / Offhand text", "labelFont")
-
     -- ── Appearance ──────────────────────────────────────────────────────────
-    local lookHeader = sectionHeader(panel, labelFontEnd, -22, "Appearance")
+    local lookHeader = sectionHeader(panel, padRow, -22, "Appearance")
 
     local barColorRow = colorRow(panel, lookHeader, -12, "Bar color:",
         function()
@@ -240,9 +225,28 @@ local function buildGeneralPanel(parent)
             return c[1], c[2], c[3]
         end,
         function(r, g, b) stData().color = { r, g, b } end,
-        "Used for both bars, and for the mainhand whenever nothing is queued.")
+        "Used by both bars whenever nothing is queued, unless the offhand has "
+            .. "been given a color of its own below.")
 
-    local texRow = makeRow(panel, barColorRow, -6)
+    local offColorCB = createCheckbox(panel, "Separate offhand color", 300,
+        "Off: both bars share the color above. On: the offhand uses the color "
+            .. "below instead, so the two hands can be told apart at a glance.")
+    offColorCB:SetPoint("TOPLEFT", barColorRow, "BOTTOMLEFT", 0, -8)
+    offColorCB.OnChange = function(_, checked)
+        stData().offhandColorEnabled = checked
+        apply()
+    end
+
+    local offColorRow = colorRow(panel, offColorCB, -8, "Offhand color:",
+        function()
+            local c = stData().offhandColor or { 0, 0.118, 1 }
+            return c[1], c[2], c[3]
+        end,
+        function(r, g, b) stData().offhandColor = { r, g, b } end,
+        "The offhand bar's color while nothing is queued. Only used with the "
+            .. "checkbox above ticked.")
+
+    local texRow = makeRow(panel, offColorRow, -6)
     local texLbl = rowLabel(texRow, "Texture:")
     local texDropdown = createScrollDropdown(texRow, 170,
         function() return addon.MediaList("statusbar", { fallback = "Blizzard" }) end,
@@ -311,14 +315,40 @@ local function buildGeneralPanel(parent)
         apply()
     end
 
-    local sparkRow = stepperRow(panel, sparkCB, -8, "Spark width:", {
+    local sparkStyleRow = makeRow(panel, sparkCB, -8)
+    local sparkStyleLbl = rowLabel(sparkStyleRow, "Spark style:")
+    local sparkStyleDD = createDropdown(sparkStyleRow, 170, {
+            { value = "glow",  label = "Soft glow" },
+            { value = "solid", label = "Solid flat block" },
+        },
+        function() return stData().sparkStyle or "glow" end,
+        function(v) stData().sparkStyle = v end,
+        apply,
+        "Spark style",
+        { "Soft glow: a gradient added onto the bar. It's bright, but it blends "
+            .. "into the fill rather than marking where the edge is.",
+          "Solid flat block: a plain opaque block in the color below, drawn over "
+            .. "the bar instead of through it, so the leading edge reads as a "
+            .. "hard line. Give it a few pixels of width to see it." })
+    sparkStyleDD:SetPoint("LEFT", sparkStyleLbl, "RIGHT", 10, 0)
+
+    local sparkRow = stepperRow(panel, sparkStyleRow, -6, "Spark width:", {
         min = 1, max = 64, step = 1,
         get = function() return stData().sparkWidth or 2 end,
         set = function(v) stData().sparkWidth = v end,
     })
 
+    local sparkColorRow = colorRow(panel, sparkRow, -6, "Spark color:",
+        function()
+            local c = stData().sparkColor or { 1, 1, 1 }
+            return c[1], c[2], c[3]
+        end,
+        function(r, g, b) stData().sparkColor = { r, g, b } end,
+        "Tints the glow riding the leading edge of the fill. It is drawn additively "
+            .. "over the bar, so dark colors barely show and white is the brightest.")
+
     -- ── Opacity ─────────────────────────────────────────────────────────────
-    local opacityHeader = sectionHeader(panel, sparkRow, -22, "Opacity")
+    local opacityHeader = sectionHeader(panel, sparkColorRow, -22, "Opacity")
 
     local combatOpRow = stepperRow(panel, opacityHeader, -12, "In combat:", {
         min = 0, max = 100, step = 5, suffix = "%",
@@ -347,17 +377,25 @@ local function buildGeneralPanel(parent)
         apply()
     end
 
-    local queueBothCB = createCheckbox(panel, "Color both bars", 340,
-        "On: the offhand bar follows the mainhand, so the pair changes color "
-            .. "together. Off: only the mainhand recolors, since that's the swing "
-            .. "the queued ability is actually spent on.")
-    queueBothCB:SetPoint("TOPLEFT", queueCB, "BOTTOMLEFT", 0, -8)
-    queueBothCB.OnChange = function(_, checked)
-        stData().queueBothBars = checked
-        apply()
-    end
+    local queueTargetRow = makeRow(panel, queueCB, -10)
+    local queueTargetLbl = rowLabel(queueTargetRow, "Recolor:")
+    local queueTargetDD = createDropdown(queueTargetRow, 170, {
+            { value = "both", label = "Both bars" },
+            { value = "main", label = "Mainhand only" },
+            { value = "off",  label = "Offhand only" },
+        },
+        function() return stData().queueTarget or "both" end,
+        function(v) stData().queueTarget = v end,
+        apply,
+        "Recolor",
+        { "Which bars take the queued ability's color. Both: the pair changes "
+            .. "together, since it reads as one element.",
+          "Mainhand only: just the swing the ability is actually spent on. "
+            .. "Offhand only: the mainhand stays on its normal color and the "
+            .. "queue is read off the other bar instead." })
+    queueTargetDD:SetPoint("LEFT", queueTargetLbl, "RIGHT", 10, 0)
 
-    local hsRow = colorRow(panel, queueBothCB, -10, "Heroic Strike:",
+    local hsRow = colorRow(panel, queueTargetRow, -8, "Heroic Strike:",
         function()
             local c = stData().heroicStrikeColor or { 1, 0.863, 0 }
             return c[1], c[2], c[3]
@@ -374,14 +412,13 @@ local function buildGeneralPanel(parent)
     local function refreshPanel()
         local d = stData()
         enableCB:SetChecked(d.enabled or false)
-        timerCB:SetChecked(d.showTimer ~= false)
-        timerCombatCB:SetChecked(d.timerCombatOnly or false)
-        timerZeroCB:SetChecked(d.timerHideZero or false)
-        labelCB:SetChecked(d.showLabel ~= false)
+        for token, cb in pairs(classCBs) do
+            cb:SetChecked(not (d.classes and d.classes[token] == false))
+        end
         outlineCB:SetChecked(d.outline ~= false)
         sparkCB:SetChecked(d.spark ~= false)
+        offColorCB:SetChecked(d.offhandColorEnabled or false)
         queueCB:SetChecked(d.queueColors ~= false)
-        queueBothCB:SetChecked(d.queueBothBars ~= false)
         widthRow.stepper.Refresh()
         heightRow.stepper.Refresh()
         padRow.stepper.Refresh()
@@ -390,17 +427,95 @@ local function buildGeneralPanel(parent)
         oocOpRow.stepper.Refresh()
         backdropOpRow.stepper.Refresh()
         barColorRow.swatch.Refresh()
+        offColorRow.swatch.Refresh()
         backdropColorRow.swatch.Refresh()
         outlineColorRow.swatch.Refresh()
+        sparkColorRow.swatch.Refresh()
         hsRow.swatch.Refresh()
         cleaveRow.swatch.Refresh()
         outlineModeDD.Refresh()
+        sparkStyleDD.Refresh()
+        queueTargetDD.Refresh()
         texDropdown:setValue(d.texture or "Blizzard")
-        refreshTimerFont()
-        refreshLabelFont()
     end
 
     shell:SetScript("OnShow", refreshPanel)
+
+    return shell
+end
+
+-- ── Texts ────────────────────────────────────────────────────────────────────
+local function buildTextsPanel(parent)
+    local shell, panel = makeScrollPanel(parent)
+
+    local header = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    header:SetPoint("TOPLEFT", 14, -14)
+    header:SetText("Texts")
+    UI.tint(header, C.red)
+
+    local timerCB = createCheckbox(panel, "Show time until next attack", 300,
+        "Seconds remaining, on the right of each bar.")
+    timerCB:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -12)
+    timerCB.OnChange = function(_, checked)
+        stData().showTimer = checked
+        apply()
+    end
+
+    local timerCombatCB = createCheckbox(panel, "Only show the timer in combat", 300,
+        "Hides the countdown out of combat, leaving the bars themselves alone. "
+            .. "Edit Mode always shows it.")
+    timerCombatCB:SetPoint("TOPLEFT", timerCB, "BOTTOMLEFT", 0, -8)
+    timerCombatCB.OnChange = function(_, checked)
+        stData().timerCombatOnly = checked
+        apply()
+    end
+
+    local timerZeroCB = createCheckbox(panel, "Hide the timer at zero", 300,
+        "Blanks the countdown once it reaches 0.0 — while the swing is ready and "
+            .. "there is nothing to count down to.")
+    timerZeroCB:SetPoint("TOPLEFT", timerCombatCB, "BOTTOMLEFT", 0, -8)
+    timerZeroCB.OnChange = function(_, checked)
+        stData().timerHideZero = checked
+        apply()
+    end
+
+    local labelCB = createCheckbox(panel, "Show Mainhand / Offhand labels", 300,
+        "Which hand each bar belongs to, on the left of the bar.")
+    labelCB:SetPoint("TOPLEFT", timerZeroCB, "BOTTOMLEFT", 0, -8)
+    labelCB.OnChange = function(_, checked)
+        stData().showLabel = checked
+        apply()
+    end
+
+    -- Label reads the engine's constant so the two can't drift apart.
+    local previewSecs = (addon.SwingTimer and addon.SwingTimer.previewSeconds) or 20
+    local previewBtn = flatButton(panel, "Preview text (" .. previewSecs .. "s)", 150, 22)
+    previewBtn:SetPoint("TOPLEFT", labelCB, "BOTTOMLEFT", 0, -12)
+    previewBtn:SetScript("OnClick", function()
+        if addon.SwingTimer then addon.SwingTimer.previewText() end
+    end)
+    attachTooltip(previewBtn, "Preview text",
+        { "Forces both strings on for 20 seconds and treats the bars as though "
+            .. "you were in combat, so the font and offset settings can be judged "
+            .. "without going and finding something to hit.",
+          "Overrides the three toggles above and the out-of-combat opacity. "
+            .. "Clicking again restarts the 20 seconds. The swing timer has to be "
+            .. "enabled for there to be anything to preview." })
+
+    local timerFontEnd, refreshTimerFont =
+        fontSection(panel, previewBtn, "Timer text", "timerFont")
+    local _, refreshLabelFont =
+        fontSection(panel, timerFontEnd, "Mainhand / Offhand text", "labelFont")
+
+    shell:SetScript("OnShow", function()
+        local d = stData()
+        timerCB:SetChecked(d.showTimer ~= false)
+        timerCombatCB:SetChecked(d.timerCombatOnly or false)
+        timerZeroCB:SetChecked(d.timerHideZero or false)
+        labelCB:SetChecked(d.showLabel ~= false)
+        refreshTimerFont()
+        refreshLabelFont()
+    end)
 
     return shell
 end
@@ -570,20 +685,290 @@ local function buildResetSpellsPanel(parent)
     return shell
 end
 
+-- ── Ranged ───────────────────────────────────────────────────────────────────
+local RANGED_DESC = {
+    "While the bar shrinks in towards the centre, Auto Shot is on cooldown: "
+        .. "move and cast freely.",
+    "Once it reaches the centre it changes color and grows back out: Auto Shot "
+        .. "is winding up. Stand still and don't cast, or the wind-up starts over.",
+    "The zone over the middle is where Multi-Shot would clip the next Auto "
+        .. "Shot. Fire it before the shrinking bar reaches the zone.",
+}
+
+local function buildRangedPanel(parent)
+    local shell, panel = makeScrollPanel(parent)
+
+    local header = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    header:SetPoint("TOPLEFT", 14, -14)
+    header:SetText("Ranged")
+    UI.tint(header, C.red)
+
+    -- How to read the bar, as hover help on the header; see the reset list.
+    local hint = CreateFrame("Frame", nil, panel)
+    hint:SetPoint("TOPLEFT",     header, "TOPLEFT",     0, 0)
+    hint:SetPoint("BOTTOMRIGHT", header, "BOTTOMRIGHT", 0, 0)
+    hint:EnableMouse(true)
+    attachTooltip(hint, "Reading the Auto Shot bar", RANGED_DESC)
+
+    local enableCB = createCheckbox(panel, "Enable Auto Shot timer", 280,
+        { "A bar for your Auto Shot, laid out so Multi-Shot can be timed against "
+            .. "it. Hover the Ranged header above for how to read it.",
+          "Hunters only: on any other class it stays hidden whatever this says." })
+    enableCB:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -12)
+    enableCB.OnChange = function(_, checked)
+        rtData().enabled = checked
+        if addon.RangedTimer then addon.RangedTimer.applyAll() end
+        UI.RefreshTabDots()
+    end
+
+    local moveBtn = flatButton(panel, "Move", 80, 22)
+    moveBtn:SetPoint("TOPLEFT", enableCB, "BOTTOMLEFT", 0, -10)
+    moveBtn:SetScript("OnClick", function() UI.EnterMoveMode({ addon.RangedTimer }) end)
+
+    -- ── Size ────────────────────────────────────────────────────────────────
+    local sizeHeader = sectionHeader(panel, moveBtn, -22, "Size")
+
+    local widthRow = stepperRow(panel, sizeHeader, -12, "Width:", {
+        min = 60, max = 600, step = 10, onChange = applyRanged,
+        get = function() return rtData().width or 255 end,
+        set = function(v) rtData().width = v end,
+    })
+
+    local heightRow = stepperRow(panel, widthRow, -6, "Height:", {
+        min = 6, max = 60, step = 1, onChange = applyRanged,
+        get = function() return rtData().height or 13 end,
+        set = function(v) rtData().height = v end,
+    })
+
+    -- ── Appearance ──────────────────────────────────────────────────────────
+    local lookHeader = sectionHeader(panel, heightRow, -22, "Appearance")
+
+    local cooldownColorRow = colorRow(panel, lookHeader, -12, "Cooldown color:",
+        function()
+            local c = rtData().cooldownColor or { 0.95, 0.95, 0.95 }
+            return c[1], c[2], c[3]
+        end,
+        function(r, g, b) rtData().cooldownColor = { r, g, b } end,
+        "The bar while it shrinks towards the centre: the shot is on cooldown, "
+            .. "so you can move and cast.",
+        applyRanged)
+
+    local windupColorRow = colorRow(panel, cooldownColorRow, -6, "Wind-up color:",
+        function()
+            local c = rtData().windupColor or { 0.8, 0, 0 }
+            return c[1], c[2], c[3]
+        end,
+        function(r, g, b) rtData().windupColor = { r, g, b } end,
+        "The bar while it grows back out from the centre: Auto Shot is winding "
+            .. "up, so stand still. A sliver in the centre means it's ready and "
+            .. "waiting for you to stop moving, finish a cast, or turn Auto Shot on.",
+        applyRanged)
+
+    local texRow = makeRow(panel, windupColorRow, -6)
+    local texLbl = rowLabel(texRow, "Texture:")
+    local texDropdown = createScrollDropdown(texRow, 170,
+        function() return addon.MediaList("statusbar", { fallback = "Blizzard" }) end,
+        function(name)
+            rtData().texture = name
+            applyRanged()
+        end,
+        { preview = "statusbar", tipTitle = "Bar texture",
+          tipBody = "Any bar texture registered with LibSharedMedia by this or another addon." })
+    texDropdown:SetPoint("LEFT", texLbl, "RIGHT", 10, 0)
+
+    local backdropColorRow = colorRow(panel, texRow, -8, "Backdrop color:",
+        function()
+            local c = rtData().backdropColor or { 0.04, 0.04, 0.06 }
+            return c[1], c[2], c[3]
+        end,
+        function(r, g, b) rtData().backdropColor = { r, g, b } end,
+        "The fill behind the bar, seen on either side of it as it narrows.",
+        applyRanged)
+
+    local backdropOpRow = stepperRow(panel, backdropColorRow, -6, "Backdrop opacity:", {
+        min = 0, max = 100, step = 5, suffix = "%", onChange = applyRanged,
+        get = function() return rtData().backdropOpacity or 85 end,
+        set = function(v) rtData().backdropOpacity = v end,
+    })
+    attachTooltip(backdropOpRow.stepper, "Backdrop opacity",
+        "0 leaves the empty part of the bar fully transparent. This stacks with "
+            .. "the opacity settings below rather than replacing them.")
+
+    local outlineCB = createCheckbox(panel, "Show outline", 300,
+        "A one-pixel border around the bar.")
+    outlineCB:SetPoint("TOPLEFT", backdropOpRow, "BOTTOMLEFT", 0, -10)
+    outlineCB.OnChange = function(_, checked)
+        rtData().outline = checked
+        applyRanged()
+    end
+
+    local outlineColorRow = colorRow(panel, outlineCB, -8, "Outline color:",
+        function()
+            local c = rtData().outlineColor or { 0, 0, 0 }
+            return c[1], c[2], c[3]
+        end,
+        function(r, g, b) rtData().outlineColor = { r, g, b } end,
+        nil, applyRanged)
+
+    -- ── Multi-Shot ──────────────────────────────────────────────────────────
+    local multiHeader = sectionHeader(panel, outlineColorRow, -22, "Multi-Shot")
+
+    local clipCB = createCheckbox(panel, "Show Multi-Shot clip zone", 300,
+        { "Marks the middle of the bar while the shot is on cooldown. Multi-Shot "
+            .. "has a half-second cast of its own: started once the shrinking bar "
+            .. "is inside the zone, it's still casting when Auto Shot wants to wind "
+            .. "up, and the Auto Shot is pushed back.",
+          "The zone grows with your attack speed, and is a little wider than the "
+            .. "bare cast so latency doesn't catch you out." })
+    clipCB:SetPoint("TOPLEFT", multiHeader, "BOTTOMLEFT", 0, -12)
+    clipCB.OnChange = function(_, checked)
+        rtData().clipZone = checked
+        applyRanged()
+    end
+
+    local clipColorRow = colorRow(panel, clipCB, -8, "Clip zone color:",
+        function()
+            local c = rtData().clipColor or { 1, 0, 0 }
+            return c[1], c[2], c[3]
+        end,
+        function(r, g, b) rtData().clipColor = { r, g, b } end,
+        nil, applyRanged)
+
+    local clipOpRow = stepperRow(panel, clipColorRow, -6, "Clip zone opacity:", {
+        min = 0, max = 100, step = 5, suffix = "%", onChange = applyRanged,
+        get = function() return rtData().clipOpacity or 70 end,
+        set = function(v) rtData().clipOpacity = v end,
+    })
+    attachTooltip(clipOpRow.stepper, "Clip zone opacity",
+        "The zone is drawn over the bar, so below 100% the bar stays readable "
+            .. "underneath it.")
+
+    local multiTintCB = createCheckbox(panel, "Recolor after Multi-Shot", 300,
+        "For a second after Multi-Shot goes out, the cooldown bar takes the color "
+            .. "below, so you can see at a glance that it went out in time.")
+    multiTintCB:SetPoint("TOPLEFT", clipOpRow, "BOTTOMLEFT", 0, -10)
+    multiTintCB.OnChange = function(_, checked)
+        rtData().multiShotTint = checked
+        applyRanged()
+    end
+
+    local multiColorRow = colorRow(panel, multiTintCB, -8, "Multi-Shot color:",
+        function()
+            local c = rtData().multiShotColor or { 0.8, 0.64, 0 }
+            return c[1], c[2], c[3]
+        end,
+        function(r, g, b) rtData().multiShotColor = { r, g, b } end,
+        nil, applyRanged)
+
+    local retryCB = createCheckbox(panel, "Show Auto Shot retry delay", 300,
+        "When Auto Shot can't fire (out of range, facing away) the game waits "
+            .. "half a second before it tries again. On: that wait shows as a short "
+            .. "cooldown, instead of the bar sitting in the wind-up.")
+    retryCB:SetPoint("TOPLEFT", multiColorRow, "BOTTOMLEFT", 0, -10)
+    retryCB.OnChange = function(_, checked)
+        rtData().retryDelay = checked
+        applyRanged()
+    end
+
+    -- ── Opacity ─────────────────────────────────────────────────────────────
+    local opacityHeader = sectionHeader(panel, retryCB, -22, "Opacity")
+
+    local combatOpRow = stepperRow(panel, opacityHeader, -12, "In combat:", {
+        min = 0, max = 100, step = 5, suffix = "%", onChange = applyRanged,
+        get = function() return rtData().opacity or 100 end,
+        set = function(v) rtData().opacity = v end,
+    })
+    attachTooltip(combatOpRow.stepper, "In combat opacity",
+        "Also used while Auto Shot is on, so a pull that opens with a shot has "
+            .. "the bar at full strength straight away.")
+
+    local oocOpRow = stepperRow(panel, combatOpRow, -6, "Out of combat:", {
+        min = 0, max = 100, step = 5, suffix = "%", onChange = applyRanged,
+        get = function() return rtData().opacityOOC or 50 end,
+        set = function(v) rtData().opacityOOC = v end,
+    })
+    attachTooltip(oocOpRow.stepper, "Out of combat opacity",
+        "Lets the bar fade back when you're not fighting instead of being turned "
+            .. "off. Edit Mode always shows it at full opacity so it stays draggable.")
+
+    -- ── Text ────────────────────────────────────────────────────────────────
+    local textHeader = sectionHeader(panel, oocOpRow, -22, "Text")
+
+    local timerCB = createCheckbox(panel, "Show time until next shot", 300,
+        "Seconds until the Auto Shot fires, counting through both the cooldown "
+            .. "and the wind-up.")
+    timerCB:SetPoint("TOPLEFT", textHeader, "BOTTOMLEFT", 0, -12)
+    timerCB.OnChange = function(_, checked)
+        rtData().showTimer = checked
+        applyRanged()
+    end
+
+    local alignRow = makeRow(panel, timerCB, -10)
+    local alignLbl = rowLabel(alignRow, "Timer position:")
+    local alignDD = createDropdown(alignRow, 170, {
+            { value = "LEFT",   label = "Left" },
+            { value = "CENTER", label = "Center" },
+            { value = "RIGHT",  label = "Right" },
+        },
+        function() return rtData().timerAlign or "RIGHT" end,
+        function(v) rtData().timerAlign = v end,
+        applyRanged,
+        "Timer position",
+        "Which end of the bar the countdown sits at. Center puts it over the "
+            .. "Multi-Shot clip zone.")
+    alignDD:SetPoint("LEFT", alignLbl, "RIGHT", 10, 0)
+
+    local _, refreshTimerFont = fontSection(panel, alignRow, "Timer text", nil,
+        function() return addon.Font.Block(rtData(), "timerFont") end, applyRanged)
+
+    shell:SetScript("OnShow", function()
+        local d = rtData()
+        enableCB:SetChecked(d.enabled or false)
+        outlineCB:SetChecked(d.outline == true)
+        clipCB:SetChecked(d.clipZone ~= false)
+        multiTintCB:SetChecked(d.multiShotTint ~= false)
+        retryCB:SetChecked(d.retryDelay ~= false)
+        timerCB:SetChecked(d.showTimer ~= false)
+        widthRow.stepper.Refresh()
+        heightRow.stepper.Refresh()
+        backdropOpRow.stepper.Refresh()
+        clipOpRow.stepper.Refresh()
+        combatOpRow.stepper.Refresh()
+        oocOpRow.stepper.Refresh()
+        cooldownColorRow.swatch.Refresh()
+        windupColorRow.swatch.Refresh()
+        backdropColorRow.swatch.Refresh()
+        outlineColorRow.swatch.Refresh()
+        clipColorRow.swatch.Refresh()
+        multiColorRow.swatch.Refresh()
+        alignDD.Refresh()
+        texDropdown:setValue(d.texture or "Blizzard")
+        refreshTimerFont()
+    end)
+
+    return shell
+end
+
 -- ── Tab ──────────────────────────────────────────────────────────────────────
 local function buildSwingTimerShell(parent)
     local panel, _, _, addSubTab = makeSubTabPanel(parent, { hidden = true })
 
     addSubTab("general", "General",      80,  buildGeneralPanel)
+    addSubTab("texts",   "Texts",        70,  buildTextsPanel)
     addSubTab("reset",   "Reset Spells", 110, buildResetSpellsPanel)
+    addSubTab("ranged",  "Ranged",       70,  buildRangedPanel)
 
     selectSubTab(panel, "general")
     return panel
 end
 
-UI.RegisterTab({ key = "swingtimer", label = "Swingtimer", order = 15,
+-- Lit by either bar, so a hunter running only the Ranged one still sees it on.
+UI.RegisterTab({ key = "swingtimer", label = "Swingtimer", order = 15, group = "combat",
+    desc = "Melee and ranged swing bars, texts and reset spells",
     build = buildSwingTimerShell,
     status = function()
-        local d = addon.db and addon.db.settings and addon.db.settings.swingTimer
-        return d and d.enabled or false
+        local s = addon.db and addon.db.settings
+        if not s then return false end
+        return (s.swingTimer and s.swingTimer.enabled)
+            or (s.rangedTimer and s.rangedTimer.enabled) or false
     end })

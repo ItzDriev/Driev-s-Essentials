@@ -101,12 +101,18 @@ local PREVENT_RESET_AURAS = {
 
 local AUTO_ATTACK_SPELL = 6603
 
+-- Every class ticked, so the filter changes nothing until someone narrows it.
+-- Unticking stores `false` for the same reason as resetSpells below.
+local DEFAULT_CLASSES = {}
+for _, class in ipairs(addon.CLASSES or {}) do DEFAULT_CLASSES[class.token] = true end
+
 -- ── Settings ─────────────────────────────────────────────────────────────────
 -- resetSpells is a set keyed by spell ID. Removing one of the defaults stores
 -- `false` rather than clearing the key: applyDefaults() only fills in keys that
 -- are nil, so a cleared default would come straight back at the next login.
 local DEFAULTS = {
     enabled      = false,
+    classes      = DEFAULT_CLASSES,   -- class token -> shown on characters of it
     width        = 255,
     height       = 13,
     spacing      = 0,      -- px between the mainhand and offhand bars' fills
@@ -121,6 +127,10 @@ local DEFAULTS = {
     timerFont = addon.Font.New({ size = 9 }),
     labelFont = addon.Font.New({ size = 9 }),
     color        = { 0, 0.118, 1 },       -- 0, 30, 255
+    -- The offhand normally shares the mainhand's colour. Ticking the flag gives
+    -- it one of its own, so the two hands can be told apart at a glance.
+    offhandColorEnabled = false,
+    offhandColor        = { 0, 0.118, 1 },
     texture      = "Blizzard",
     -- The container's fill: sits behind both bars and shows through the padding
     -- gap between them. Opacity is a percentage, like every other one here, and
@@ -132,6 +142,13 @@ local DEFAULTS = {
     outlineColor = { 0, 0, 0 },
     spark        = true,
     sparkWidth   = 1,
+    -- "glow" is the soft gradient blended additively onto the bar — bright, but
+    -- it bleeds into the fill rather than marking a line. "solid" is a plain
+    -- opaque block, which is what reads as a hard leading edge.
+    sparkStyle   = "glow",   -- "glow" | "solid"
+    -- Tinted onto the texture, which is white in both styles — so the default is
+    -- a no-op and the spark looks exactly as it always has.
+    sparkColor   = { 1, 1, 1 },
     -- Opacity is per combat state, so the bars can sit quietly out of combat
     -- without being turned off. Percentages, matching every other opacity in
     -- this addon.
@@ -139,9 +156,11 @@ local DEFAULTS = {
     opacityOOC   = 50,    -- out of combat
     -- Queue colouring: an on-next-swing ability is spent on the MAINHAND swing,
     -- but both bars are recoloured by default because the pair reads as one
-    -- element. queueBothBars = false narrows it to the hand it actually affects.
+    -- element. queueTarget narrows that to one hand: "main" is the one the
+    -- ability is actually spent on, "off" is for keeping the mainhand on a fixed
+    -- colour and reading the queue off the other bar instead.
     queueColors       = true,
-    queueBothBars     = true,
+    queueTarget       = "both",   -- "both" | "main" | "off"
     cleaveColor       = { 0, 1, 0 },          -- 0, 255, 0
     heroicStrikeColor = { 1, 0.863, 0 },      -- 255, 220, 0
     px           = nil,    -- position, absent until first moved
@@ -165,18 +184,52 @@ end
 addon.Font.MigrateBlock(function(s) return s.swingTimer end, "timerFont", { font = "name" })
 addon.Font.MigrateBlock(function(s) return s.swingTimer end, "labelFont", { font = "name" })
 
+-- `queueBothBars` was a boolean: on meant "recolour the offhand too", off meant
+-- "mainhand only". It's a three-way choice now, and the rewrite has to happen
+-- before the defaults are merged in — applyDefaults would otherwise fill
+-- queueTarget with the shipped "both" and a saved "mainhand only" would read as
+-- a fresh install. The old key is cleared, which is only safe because it has
+-- also been dropped from DEFAULTS above.
+addon.RegisterMigration(function(prof)
+    local s = prof.settings and prof.settings.swingTimer
+    if type(s) ~= "table" or s.queueBothBars == nil then return end
+    if s.queueTarget == nil then
+        s.queueTarget = s.queueBothBars and "both" or "main"
+    end
+    s.queueBothBars = nil
+end)
+
 local function stSettings()
     return addon.db and addon.db.settings and addon.db.settings.swingTimer
 end
 
+-- The class filter folds into "enabled" here, so everything keyed off it — the
+-- frame, the event registrations, Edit Mode's list — drops out together on a
+-- class that isn't ticked. A class the list doesn't name counts as ticked.
+local function classAllowed(s)
+    local _, token = UnitClass("player")
+    if not token or type(s.classes) ~= "table" then return true end
+    return s.classes[token] ~= false
+end
+
 local function isEnabled()
     local s = stSettings()
-    return (s and s.enabled) and true or false
+    return (s and s.enabled and classAllowed(s)) and true or false
 end
 
 local function resetSpells()
     local s = stSettings()
     return (s and s.resetSpells) or DEFAULT_RESET_SPELLS
+end
+
+-- The colour a hand's bar sits at with nothing queued. `hand` is "main" or
+-- "off"; the offhand only differs once it has been given a colour of its own.
+local function baseColor(hand)
+    local s = stSettings() or DEFAULTS
+    if hand == "off" and s.offhandColorEnabled then
+        return s.offhandColor or DEFAULTS.offhandColor
+    end
+    return s.color or DEFAULTS.color
 end
 
 -- ── Frame ────────────────────────────────────────────────────────────────────
@@ -203,7 +256,7 @@ end
 -- per-bar background is what put a permanent divider line between them that no
 -- padding value could close. A bar carries an edge-only backdrop, used solely
 -- for the "outline each bar" mode, and left fully transparent otherwise.
-local function createBar(parent, label)
+local function createBar(parent, label, hand)
     local bar = CreateFrame("Frame", nil, parent, "BackdropTemplate")
     bar:SetBackdrop({ edgeFile = WHITE, edgeSize = 1 })
     bar:SetBackdropBorderColor(0, 0, 0, 0)
@@ -215,8 +268,9 @@ local function createBar(parent, label)
     fill:SetMinMaxValues(0, 1)
     fill:SetValue(0)
 
-    -- Rides the leading edge of the fill. ADD blend over a soft-edged texture is
-    -- what makes it read as a glow rather than as a block on top of the bar.
+    -- Rides the leading edge of the fill. Texture and blend mode are both owned
+    -- by applyLayout, which picks them per spark style; these are only the state
+    -- it starts from.
     local spark = fill:CreateTexture(nil, "OVERLAY")
     spark:SetTexture(SPARK_TEXTURE)
     spark:SetBlendMode("ADD")
@@ -240,6 +294,10 @@ local function createBar(parent, label)
     timer:SetTextColor(1, 1, 1)
 
     bar.fill, bar.name, bar.timer, bar.spark = fill, name, timer, spark
+    -- "main" / "off": everything that paints a bar asks the settings per hand,
+    -- since either the base colour or the queue colour can now differ between
+    -- the two.
+    bar.hand = hand
     return bar
 end
 
@@ -259,8 +317,8 @@ local function getOrCreate()
     f:SetClampedToScreen(true)
     f:SetFrameStrata("MEDIUM")
 
-    f.main = createBar(f, "Mainhand")
-    f.off  = createBar(f, "Offhand")
+    f.main = createBar(f, "Mainhand", "main")
+    f.off  = createBar(f, "Offhand",  "off")
     f:Hide()
 
     container = f
@@ -339,10 +397,13 @@ local function applyLayout()
     local w   = s.width   or DEFAULTS.width
     local h   = s.height  or DEFAULTS.height
     local pad = s.spacing or DEFAULTS.spacing
-    local c   = s.color   or DEFAULTS.color
     local oc  = s.outlineColor or DEFAULTS.outlineColor
+    local sc  = s.sparkColor   or DEFAULTS.sparkColor
     local tex = addon.FetchMedia("statusbar", s.texture) or DEFAULT_BAR
     local showOff  = editing or hasOffhand()
+
+    local sparkW     = s.sparkWidth or DEFAULTS.sparkWidth
+    local solidSpark = (s.sparkStyle or DEFAULTS.sparkStyle) == "solid"
 
     -- "around" draws one border enclosing both bars — top, sides and bottom, with
     -- nothing between them. "each" gives every bar its own. Whichever is off
@@ -368,13 +429,27 @@ local function applyLayout()
         bar.fill:SetPoint("TOPLEFT",      barPad, -barPad)
         bar.fill:SetPoint("BOTTOMRIGHT", -barPad,  barPad)
         bar.fill:SetStatusBarTexture(tex)
-        bar.fill:SetStatusBarColor(c[1] or 1, c[2] or 1, c[3] or 1)
+        -- The unqueued colour. Anything queued is painted over this by the slow
+        -- tick below, which queueDirty forces to run right after this.
+        local bc = baseColor(bar.hand)
+        bar.fill:SetStatusBarColor(bc[1] or 1, bc[2] or 1, bc[3] or 1)
         applyFontTo(bar.name,  "labelFont", "LEFT")
         applyFontTo(bar.timer, "timerFont", "RIGHT")
         bar.name:SetShown(isPreviewing() or s.showLabel ~= false)
         bar.timer:SetShown(timerOn)
-        bar.spark:SetSize(s.sparkWidth or DEFAULTS.sparkWidth, math.max(1, h - barPad * 2))
+        bar.spark:SetSize(sparkW, math.max(1, h - barPad * 2))
+        -- ADD over a soft-edged gradient is what makes the glow read as light
+        -- lying on the bar; a flat block wants neither, or it washes out into
+        -- the fill instead of cutting a line across it.
+        -- Before SetVertexColor, not after: SetTexture resets the tint.
+        bar.spark:SetTexture(solidSpark and WHITE or SPARK_TEXTURE)
+        bar.spark:SetBlendMode(solidSpark and "BLEND" or "ADD")
+        bar.spark:SetVertexColor(sc[1] or 1, sc[2] or 1, sc[3] or 1)
         bar._innerW = math.max(1, w - barPad * 2)
+        -- The spark is centred on the fill's leading edge, so at either end half
+        -- of it sits outside the bar. Invisible on a gradient, obvious on an
+        -- opaque block — so only that style is held inside the bar's bounds.
+        bar._sparkClamp = solidSpark and (sparkW / 2) or 0
     end
 
     f.main:ClearAllPoints()
@@ -653,13 +728,18 @@ local function queuedKind()
     return nil
 end
 
-local function queueColor(kind)
+-- The colour one hand's bar should be showing for a given queued ability, or
+-- its own base colour when the queue doesn't reach that hand.
+local function barColor(kind, hand)
     local s = stSettings() or DEFAULTS
     if kind and s.queueColors ~= false then
-        if kind == "cleave" then return s.cleaveColor or DEFAULTS.cleaveColor end
-        return s.heroicStrikeColor or DEFAULTS.heroicStrikeColor
+        local target = s.queueTarget or DEFAULTS.queueTarget
+        if target == "both" or target == hand then
+            if kind == "cleave" then return s.cleaveColor or DEFAULTS.cleaveColor end
+            return s.heroicStrikeColor or DEFAULTS.heroicStrikeColor
+        end
     end
-    return s.color or DEFAULTS.color
+    return baseColor(hand)
 end
 
 -- ── Rendering ────────────────────────────────────────────────────────────────
@@ -709,9 +789,18 @@ local function renderBar(bar, speed, expires, now, sparkOn, hideZero)
 
     local frac = (speed - left) / speed
     if sparkOn and frac > 0.001 then
+        local innerW = bar._innerW or 0
+        local x      = frac * innerW
+        -- Set by applyLayout, and 0 for the glow style, so the common path costs
+        -- one comparison and the settings are never read from here.
+        local clamp  = bar._sparkClamp or 0
+        if clamp > 0 then
+            if x < clamp then x = clamp
+            elseif x > innerW - clamp then x = innerW - clamp end
+        end
         -- CENTER is the spark's only anchor and re-pointing it replaces that
         -- point, so there's nothing for ClearAllPoints to do but churn.
-        bar.spark:SetPoint("CENTER", bar.fill, "LEFT", frac * (bar._innerW or 0), 0)
+        bar.spark:SetPoint("CENTER", bar.fill, "LEFT", x, 0)
         bar.spark:Show()
     else
         bar.spark:Hide()
@@ -776,12 +865,12 @@ local function onUpdate(self, elapsed)
         local kind = (s.queueColors ~= false) and queuedKind() or nil
         if queueDirty or kind ~= lastQueued then
             lastQueued, queueDirty = kind, false
-            local c = queueColor(kind)
+            -- Asked per hand rather than once: the offhand doesn't swing the
+            -- queued ability, so whether it follows along is a setting — and it
+            -- can have a base colour of its own to fall back to as well.
+            local c = barColor(kind, "main")
             self.main.fill:SetStatusBarColor(c[1] or 1, c[2] or 1, c[3] or 1)
-            -- The offhand doesn't swing the queued ability, but the two bars read
-            -- as one element, so by default it follows along. queueBothBars =
-            -- false leaves it on the normal colour.
-            local o = (s.queueBothBars ~= false) and c or (s.color or DEFAULTS.color)
+            local o = barColor(kind, "off")
             self.off.fill:SetStatusBarColor(o[1] or 1, o[2] or 1, o[3] or 1)
         end
     end

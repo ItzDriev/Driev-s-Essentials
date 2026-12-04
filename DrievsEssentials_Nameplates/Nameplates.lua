@@ -75,6 +75,25 @@ local function totFont(g)
     return totScratch
 end
 
+-- The target-of-target settings a plate actually runs on: its unit type's own
+-- block where that type has taken the element over, the general one otherwise.
+-- The group holds a full copy rather than a sparse overlay (see
+-- Data.TotOverrideBlock), so this is one lookup on a path that runs per plate at
+-- 10Hz instead of a per-field merge.
+--
+-- The FLAG decides, not whether a block exists: unticking hands the general
+-- settings back and keeps the copy for next time, the same way elementFont's
+-- tick box works. The second return says which of the two answered, which is
+-- what the general block's unit filter has to know — a type holding its own
+-- block has already answered that question with its own enable switch.
+local function totSettings(f, g)
+    local grp = f.group
+    if grp and grp.totOverride and type(grp.tot) == "table" then
+        return grp.tot, true
+    end
+    return g, false
+end
+
 -- ── Small helpers ────────────────────────────────────────────────────────────
 local function pct(v, fallback)
     return (tonumber(v) or fallback or 100) / 100
@@ -342,6 +361,36 @@ local function buildPlate(base)
     hover:Hide()
     f.hover = hover
 
+    -- The execute range marker. On the bar itself rather than a frame above it,
+    -- since "under" has to sit between two of the bar's own textures. Its layer,
+    -- place and colour are all set in updateStyle; whether it shows, in
+    -- updateHealth.
+    local exec = health:CreateTexture(nil, "OVERLAY")
+    exec:SetTexture(WHITE)
+    exec:Hide()
+    f.execMarker = exec
+
+    -- Its glow, one ramp each side with the opaque edge against the line: the
+    -- right one as the texture comes, the left one mirrored. ADD, so it reads as
+    -- light on whatever is under it rather than a grey smear. Texture first and
+    -- never again: SetTexture resets the vertex colour updateStyle tints it with.
+    local glowL = health:CreateTexture(nil, "OVERLAY")
+    glowL:SetTexture(Data.EXECUTE_GLOW_TEXTURE)
+    glowL:SetTexCoord(1, 0, 0, 1)
+    glowL:SetBlendMode("ADD")
+    glowL:SetPoint("TOPRIGHT",    exec, "TOPLEFT")
+    glowL:SetPoint("BOTTOMRIGHT", exec, "BOTTOMLEFT")
+    glowL:Hide()
+    f.execGlowL = glowL
+
+    local glowR = health:CreateTexture(nil, "OVERLAY")
+    glowR:SetTexture(Data.EXECUTE_GLOW_TEXTURE)
+    glowR:SetBlendMode("ADD")
+    glowR:SetPoint("TOPLEFT",    exec, "TOPRIGHT")
+    glowR:SetPoint("BOTTOMLEFT", exec, "BOTTOMRIGHT")
+    glowR:Hide()
+    f.execGlowR = glowR
+
     -- Borders live here, not on `f`: `f` gets scaled, so a border parented to it
     -- would fatten when the plate is targeted. This frame counter-scales to undo
     -- `f`'s scale, pinning its effective scale to the base plate's. Children anchor
@@ -376,9 +425,15 @@ local function buildPlate(base)
     f.guild:SetWordWrap(false)
     f.guild:Hide()
 
-    f.healthText = overlay:CreateFontString(nil, "OVERLAY")
-    f.healthText:SetPoint("RIGHT", health, "RIGHT", -2, 0)
-    f.healthText:SetJustifyH("RIGHT")
+    -- One per slot in Data.HEALTH_TEXT_SLOTS, keyed by the slot's `key`. Anchored
+    -- and shown in updateStyle, filled in updateHealth.
+    f.healthTexts = {}
+    for _, slot in ipairs(Data.HEALTH_TEXT_SLOTS) do
+        local fs = overlay:CreateFontString(nil, "OVERLAY")
+        fs:SetPoint(slot.point, health, slot.point, slot.edge, 0)
+        fs:SetJustifyH(slot.point)
+        f.healthTexts[slot.key] = fs
+    end
 
     -- Deliberately given NO width: a FontString without one is exactly as wide as
     -- its text, so pinning its right edge makes a longer name grow leftwards.
@@ -507,6 +562,14 @@ local function buildPlate(base)
     f.castTime:SetPoint("RIGHT", cast, "RIGHT", -3, 0)
     f.castTime:SetJustifyH("RIGHT")
 
+    -- Its own string rather than borrowing the spell name's: that one is pinned to
+    -- the bar's left edge and this has to sit in the middle, and re-anchoring a
+    -- shared string would leave the two fighting over it every time updateStyle ran.
+    f.castInterrupt = castOverlay:CreateFontString(nil, "OVERLAY")
+    f.castInterrupt:SetPoint("CENTER", cast, "CENTER", 0, 0)
+    f.castInterrupt:SetJustifyH("CENTER")
+    f.castInterrupt:Hide()
+
     -- ── Aura rows ────────────────────────────────────────────────────────────
     -- Built empty and anchored per-update, since both the anchor point and the
     -- strip's width depend on how many auras are showing.
@@ -600,6 +663,12 @@ local function setPlateScale(f, scale)
     f.curScale = scale
     f:SetScale(scale)
     f.deco:SetScale((f.decoScale or 1) / scale)
+    -- The click box offset rides along with every scale change: it is in base
+    -- plate units like the pad it shares out, but an anchor offset is in `f`'s own
+    -- scaled units, so the scale has to be divided back out. Positive lifts the box
+    -- over the bar, which can only mean dropping the bar inside it — the client
+    -- places the rect. Same CENTER point as buildPlate's, so this replaces it.
+    f:SetPoint("CENTER", f:GetParent(), "CENTER", 0, -(f.clickOffsetY or 0) / scale)
 end
 
 -- Anchored by the icon's CENTRE to a point on the bar, so "LEFT, x = -10" means
@@ -671,15 +740,29 @@ local function updateStyle(f)
     -- pixels at 1440p and borders could only snap to 2px, 4px, 6px.
     local ui = uiScale()
     local scale = ui * pct(g.scale, 100) * pct(grp.scale, 100)
-    if f.isTarget and tgt.enabled then scale = scale * pct(tgt.scale, 115) end
     if scale <= 0 then scale = 1 end
     f.decoScale = ui
+    -- No target multiplier here: the engine grows the target's BASE plate by
+    -- nameplateSelectedScale (pinPlateScales), which is what makes its click box
+    -- grow too, and this frame inherits it. What it can't inherit is a 1px
+    -- border, so the counter-scale takes the engine's growth back out — the same
+    -- expression pinPlateScales writes to the CVar.
+    if f.isTarget and tgt.enabled then f.decoScale = ui / pct(tgt.scale, 115) end
 
     -- Only the goal is set; the driver eases towards it (SCALE_RATE). `curScale` is
     -- nil for a plate that just picked up a unit, and that case DOES snap — a plate
     -- should appear at its size, not animate in from the last occupant's.
+    -- Floored at the read, like clickPad: read by setPlateScale on every scale step.
+    f.clickOffsetY = math.floor(tonumber(g.clickOffsetY) or 0)
     f.targetScale = scale
-    if not f.curScale then setPlateScale(f, scale) end
+    if not f.curScale then
+        setPlateScale(f, scale)
+    else
+        -- A target flip no longer moves the goal, so the ease has nothing to do
+        -- and won't touch the borders or the click offset; both have to land
+        -- here, at the scale the plate is already at.
+        setPlateScale(f, f.curScale)
+    end
 
     f.health:SetStatusBarTexture(barTexture(g.texture))
     local br, bg_, bb = rgb(g.bgColor, 0.08, 0.08, 0.10)
@@ -735,34 +818,99 @@ local function updateStyle(f)
     addon.Font.ApplyColor(f.guild, guildCfg, base, 0.75, 0.75, 0.75)
 
     -- Re-anchored rather than left on its creation point, so the level's own font
-    -- offsets aren't a pair of controls that quietly do nothing.
-    local levelDX, levelDY = addon.Font.Apply(f.level, levelCfg, base, nameSize)
+    -- offsets aren't a pair of controls that quietly do nothing. Placed on the same
+    -- nine-way anchor as the name and the guild, and set independently of both —
+    -- its default puts it back on the corner it has always occupied. Anchored
+    -- against the health bar for the same reason the name is: the bar keeps its
+    -- geometry while hidden, and it is the thing the placements describe.
+    local levelSize = tonumber(grp.levelSize) or nameSize
+    local levelDX, levelDY = addon.Font.Apply(f.level, levelCfg, base, levelSize)
+    local lplace = Data.NamePlacement(grp.levelPlacement or "aboveRight")
     f.level:ClearAllPoints()
-    f.level:SetPoint("BOTTOMRIGHT", f, "TOPRIGHT", levelDX, 3 + levelDY)
+    f.level:SetPoint(lplace.point, f.health, lplace.rel,
+        lplace.dx + (tonumber(grp.levelX) or 0) + levelDX,
+        lplace.dy + (tonumber(grp.levelY) or 0) + levelDY)
+    f.level:SetJustifyH(lplace.justify)
     f.level:SetShown(not nameOnly and grp.showLevel ~= false)
-    local healthDX, healthDY = addon.Font.Apply(f.healthText, healthCfg, base)
-    -- Health text, and the two cast strings below, are the plate's text that
-    -- nothing recolours as the fight goes on, so their block colour is applied
-    -- here with the rest of the styling. The name and the level are done in
-    -- updateName instead, where a class or difficulty colour may claim them.
-    addon.Font.ApplyColor(f.healthText, healthCfg, base, 1, 1, 1)
-    f.healthText:SetShown(not nameOnly and grp.showHealthText ~= false and grp.healthFormat ~= "none")
 
     -- The bar carries its background, fill and hover highlight as children, so one
     -- call takes the lot. It keeps its geometry while hidden, which is what lets the
     -- name stay anchored to it.
     f.health:SetShown(not nameOnly)
 
-    -- Re-anchored from scratch, since switching between the three anchors must drop
-    -- the previous one. The 2px inset keeps text off the bar's outline.
-    local hAnchor = grp.healthTextAnchor or "RIGHT"
-    if hAnchor ~= "LEFT" and hAnchor ~= "CENTER" then hAnchor = "RIGHT" end
-    local hEdge = (hAnchor == "LEFT" and 2) or (hAnchor == "RIGHT" and -2) or 0
-    f.healthText:ClearAllPoints()
-    f.healthText:SetPoint(hAnchor, f.health, hAnchor,
-        hEdge + (tonumber(grp.healthTextX) or 0) + healthDX,
-        (tonumber(grp.healthTextY) or 0) + healthDY)
-    f.healthText:SetJustifyH(hAnchor)
+    -- The three health texts share one font block. They, and the two cast strings
+    -- below, are the plate's text that nothing recolours as the fight goes on, so
+    -- their block colour is applied here with the rest of the styling. The name
+    -- and the level are done in updateName instead, where a class or difficulty
+    -- colour may claim them.
+    --
+    -- Re-anchored from scratch, since the font's own offsets and the nudge both
+    -- move the point. A slot set to "none" is hidden here as well as emptied in
+    -- updateHealth, so it can't hold a stale number from before it was switched off.
+    local showHealth = not nameOnly and grp.showHealthText ~= false
+    for _, slot in ipairs(Data.HEALTH_TEXT_SLOTS) do
+        local fs = f.healthTexts[slot.key]
+        local dx, dy = addon.Font.Apply(fs, healthCfg, base)
+        addon.Font.ApplyColor(fs, healthCfg, base, 1, 1, 1)
+        fs:SetShown(showHealth and (grp[slot.format] or "none") ~= "none")
+        fs:ClearAllPoints()
+        fs:SetPoint(slot.point, f.health, slot.point,
+            slot.edge + (tonumber(grp[slot.x]) or 0) + dx,
+            (tonumber(grp[slot.y]) or 0) + dy)
+        fs:SetJustifyH(slot.point)
+    end
+
+    -- Execute range marker: a vertical line `executePercent` of the way along the
+    -- bar, which fills left to right. Placed from the bar's width setting rather
+    -- than measured, since nothing on a plate may be measured (restricted region).
+    -- Hiding the bar for name-only takes the marker with it.
+    --
+    -- Only the look is set here. Whether it shows is updateHealth's, because "only
+    -- once in range" turns on the health: clearing `execShown` makes the next
+    -- health update re-apply it. fullUpdate runs that straight after this, and a
+    -- marker that was already up is left up, so a target flip can't blink it.
+    local exec, glowL, glowR = f.execMarker, f.execGlowL, f.execGlowR
+    f.execShown = nil
+    if grp.executeMarker then
+        local mode = Data.EXECUTE_MARKER_MODE_BY_VALUE[grp.executeMarkerMode]
+            or Data.EXECUTE_MARKER_MODES[1]
+        -- "under" only works while the fill is above BACKGROUND. It is ARTWORK by
+        -- default; pinned so a client that changes that can't quietly bury the
+        -- fill under the line.
+        local fill = f.health:GetStatusBarTexture()
+        if fill then fill:SetDrawLayer("ARTWORK", 0) end
+        exec:SetDrawLayer(mode.layer, mode.sub)
+        glowL:SetDrawLayer(mode.layer, mode.glowSub)
+        glowR:SetDrawLayer(mode.layer, mode.glowSub)
+
+        local threshold = math.max(1, math.min(99, tonumber(grp.executePercent) or 20))
+        local x = w * threshold / 100
+        exec:ClearAllPoints()
+        exec:SetPoint("TOP",    f.health, "TOPLEFT",    x, 0)
+        exec:SetPoint("BOTTOM", f.health, "BOTTOMLEFT", x, 0)
+        -- Widths in whole SCREEN pixels, set by updateHealth rather than here: see
+        -- the snap there. Clearing `execScale` is what makes it re-run. The glow
+        -- hangs off the line's edges, so only its width needs setting.
+        f.execPx     = math.max(1, math.floor((tonumber(grp.executeMarkerWidth) or 2) + 0.5))
+        f.execGlowPx = math.max(1, math.floor((tonumber(grp.executeMarkerGlowWidth) or 4) + 0.5))
+        f.execScale  = nil
+
+        local er, eg, eb = rgb(grp.executeMarkerColor, 1, 1, 1)
+        local ea = math.max(0, math.min(1, pct(grp.executeMarkerAlpha, 100)))
+        local ga = ea * math.max(0, math.min(1, pct(grp.executeMarkerGlowAlpha, 40)))
+        exec:SetVertexColor(er, eg, eb, ea)
+        glowL:SetVertexColor(er, eg, eb, ga)
+        glowR:SetVertexColor(er, eg, eb, ga)
+
+        f.execOn = true
+        f.execGlowOn = grp.executeMarkerGlow and true or false
+        f.execGate = grp.executeMarkerInRangeOnly and threshold or nil
+    else
+        f.execOn = false
+        exec:Hide()
+        glowL:Hide()
+        glowR:Hide()
+    end
 
     layoutIcon(f.raidIcon,    f.health, iconOpts(d, "raidMarker"))
     layoutIcon(f.questIcon,   f.health, iconOpts(d, "quest"))
@@ -782,27 +930,51 @@ local function updateStyle(f)
     f.castBG:SetVertexColor(br, bg_, bb, pct(g.bgAlpha, 80))
     f.castIcon:SetSize(ch, ch)
     f.castIcon:SetShown(grp.castShowIcon ~= false)
-    -- Sized to the cast bar rather than from the block: this text has to fit a bar
-    -- whose height is its own setting. Everything else about it is the general
-    -- font's, offsets included — both strings are anchored at creation, so those
-    -- are folded back in here.
-    local castSize = math.max(6, ch - 2)
-    local castDX, castDY = addon.Font.Apply(f.castName, nil, base, castSize)
-    addon.Font.ApplyColor(f.castName, nil, base, 1, 1, 1)
+    -- The size the bar itself asks for: this text has to fit a bar whose height
+    -- is its own setting, so it is what all three strings use until one is given
+    -- a block of its own. A block takes over the size too — the settings page
+    -- shows the number that will be used, and a block that quietly kept the
+    -- bar's size would be showing something else.
+    --
+    -- Offsets come back from each Apply rather than being read once: all three
+    -- are anchored at creation, so each block's nudge is folded into its anchor.
+    local barSize = math.max(6, ch - 2)
+
+    local castCfg  = elementFont(g, "castFont")
+    local castSize = castCfg and addon.Font.Size(castCfg, base) or barSize
+    local castDX, castDY = addon.Font.Apply(f.castName, castCfg, base, castSize)
+    addon.Font.ApplyColor(f.castName, castCfg, base, 1, 1, 1)
     f.castName:ClearAllPoints()
     f.castName:SetPoint("LEFT", f.cast, "LEFT", 3 + castDX, castDY)
-    f.castName:SetShown(grp.castShowName ~= false)
-    addon.Font.Apply(f.castTime, nil, base, castSize)
+
+    -- The countdown keeps the general font and the bar's own size: it shares the
+    -- bar with the name, and a number sized apart from the bar is a number that
+    -- stops fitting on it.
+    local timeDX, timeDY = addon.Font.Apply(f.castTime, nil, base, barSize)
     addon.Font.ApplyColor(f.castTime, nil, base, 1, 1, 1)
     f.castTime:ClearAllPoints()
-    f.castTime:SetPoint("RIGHT", f.cast, "RIGHT", -3 + castDX, castDY)
-    f.castTime:SetShown(grp.castShowTimer ~= false)
+    f.castTime:SetPoint("RIGHT", f.cast, "RIGHT", -3 + timeDX, timeDY)
+
+    local kickCfg  = elementFont(g, "castInterruptFont")
+    local kickSize = kickCfg and addon.Font.Size(kickCfg, base) or barSize
+    local kickDX, kickDY = addon.Font.Apply(f.castInterrupt, kickCfg, base, kickSize)
+    addon.Font.ApplyColor(f.castInterrupt, kickCfg, base, 1, 1, 1)
+    f.castInterrupt:ClearAllPoints()
+    f.castInterrupt:SetPoint("CENTER", f.cast, "CENTER", kickDX, kickDY)
+    -- A kick flash owns the bar's text while it is up, so the two normal strings
+    -- stay down even through a settings change; Cast.endInterrupt hands them back.
+    local held = f.castHeld and true or false
+    f.castName:SetShown(not held and grp.castShowName ~= false)
+    f.castTime:SetShown(not held and grp.castShowTimer ~= false)
+    f.castInterrupt:SetShown(held)
 
     -- Its own size, outline, offset and shadow rather than the shared ones: this
     -- line is over the world, not on a bar, so what it takes to stay readable is a
     -- different question. Its tick box governs the FACE alone, which is all it has
     -- ever meant — the rest was never inherited.
-    local totCfg  = totFont(g)
+    -- This unit type's own block where it has one; see totSettings.
+    local totSet  = totSettings(f, g)
+    local totCfg  = totFont(totSet)
     local totSize = math.max(6, addon.Font.Size(totCfg, base))
     local totDX, totDY = addon.Font.Apply(f.totText, totCfg, base, totSize)
 
@@ -812,7 +984,7 @@ local function updateStyle(f)
     -- anchoring above it would mean text a cast slides out from under. Both bars
     -- keep their geometry while hidden. The block's offsets move that corner
     -- rather than the text, so it keeps growing the same way wherever you put it.
-    local totRight = (g.totAnchor or "bottomRight") ~= "bottomLeft"
+    local totRight = (totSet.totAnchor or "bottomRight") ~= "bottomLeft"
     f.totText:ClearAllPoints()
     f.totText:SetPoint(totRight and "TOPRIGHT" or "TOPLEFT",
         (grp.showCastBar ~= false) and f.cast or f.health,
@@ -823,18 +995,18 @@ local function updateStyle(f)
     -- name.
     f.totText:SetJustifyH(totRight and "RIGHT" or "LEFT")
     -- Opacity is relative to the plate's, so a faded plate fades this too.
-    f.totText:SetAlpha(pct(g.totAlpha, 100))
+    f.totText:SetAlpha(pct(totSet.totAlpha, 100))
     -- The coloured copy must be the same text, font and size, or the two wouldn't
     -- line up letter for letter. The alpha goes on the clip frame, since the copy is
     -- its region.
     addon.Font.Apply(f.totFill, totCfg, base, totSize)
-    f.totClip:SetAlpha(pct(g.totAlpha, 100))
+    f.totClip:SetAlpha(pct(totSet.totAlpha, 100))
 
     -- Height and art only. Its width and its anchor both depend on how wide the
     -- NAME came out, which is a different answer for every unit it reports, so
     -- those are done in updateTargetOfTarget where the name is known.
-    f.totBar:SetHeight(math.max(1, tonumber(g.totBarHeight) or 4))
-    f.totBar:SetStatusBarTexture(barTexture(g.totBarTexture))
+    f.totBar:SetHeight(math.max(1, tonumber(totSet.totBarHeight) or 4))
+    f.totBar:SetStatusBarTexture(barTexture(totSet.totBarTexture))
     f.totBarBG:SetVertexColor(br, bg_, bb, pct(g.bgAlpha, 80))
 
     -- Last: the rings anchor to the health and cast bars, and their pixel
@@ -965,28 +1137,168 @@ local function reactionColor(d, unit, kind)
     return t.reaction.friendly
 end
 
+-- ── Armor debuff colouring ───────────────────────────────────────────────────
+-- The second thing that can decide a plate's colour, and the sibling of the
+-- threat block above: how much of the mob's armor has been stripped off it,
+-- drawn as a gradient from "none of it" to "all of it". Sunder Armor's stacks,
+-- Expose Armor, Faerie Fire and Curse of Recklessness are the four debuffs that
+-- do it; Data.ArmorDebuffKind says which of them a spell ID is.
+--
+-- No event of its own: updateColor already runs on the slow tick for threat's
+-- sake, so a stack landing is picked up on the next one either way.
+--
+-- ONE file-scope local for the whole feature, like Icons, Boss and Special
+-- further down: this chunk is close enough to Lua 5.1's cap of 200 locals that
+-- a feature spending three of them on itself is one that stops the file
+-- loading. It went in on the last one going spare.
+local Armor = {
+    -- Reused rather than allocated per call, like classScratch below: this runs
+    -- for every plate ten times a second and the caller reads it immediately.
+    scratch = { 1, 1, 1 },
+}
+
+-- `Armor.readAura` and `Armor.maxScan` are filled in from the aura section
+-- further down, where the reader that answers for both aura APIs is declared: a
+-- local can only be read after its own declaration, and handing those two back
+-- up beats defining this scan three hundred lines away from the colour it feeds.
+
+-- Total armor stripped off the unit right now.
+--
+-- Sunder and Expose don't stack — applying one clears the other, and while both
+-- are briefly on the unit only the larger is doing anything — so the bigger of
+-- the two counts. Faerie Fire and Curse of Recklessness are flat, and add on
+-- top of whichever that was.
+function Armor.reduction(a, unit)
+    local sunder, expose, faerie, curse = 0, 0, 0, 0
+    for i = 1, Armor.maxScan do
+        local name, _, count, _, _, spellID = Armor.readAura(unit, i, "HARMFUL")
+        if not name then break end
+        local kind = Data.ArmorDebuffKind(spellID)
+        -- Each source is set rather than added to: the mob wears one Sunder
+        -- debuff however many warriors are feeding it, and the two Faerie Fires
+        -- (caster and feral) are the same debuff under two spell IDs.
+        if kind == "sunder" then
+            sunder = (tonumber(count) or 1) * (a.sunderPerStack or 0)
+        elseif kind == "expose" then
+            expose = a.exposeArmorFlat or 0
+        elseif kind == "faerie" then
+            faerie = a.faerieFireFlat or 0
+        elseif kind == "curse" then
+            curse  = a.curseReckFlat or 0
+        end
+    end
+    return math.max(sunder, expose) + faerie + curse
+end
+
+-- The armor figure that total is measured against, or nil for a mob there is no
+-- figure for. Class and level are as close to identifying a creature as a plate
+-- gets for free — Era answers UnitClass for most humanoid mobs — and the table
+-- behind this is hand-filled, so "no figure" is the common answer rather than
+-- the exceptional one.
+function Armor.baseFor(a, unit)
+    local level = UnitLevel(unit)
+
+    -- The test band first: it exists to put the gradient on mobs that have no
+    -- figure of their own, and letting a real one win inside the band would be
+    -- the one case where switching it on changed nothing. A level of -1 is the
+    -- skull rather than a number, so it is in no band whatever the two bounds
+    -- say — the steppers won't go below 1, but a hand-edited profile could, and
+    -- the band is a walk-in dungeon while -1 is a raid boss with a real figure
+    -- of its own in the table below.
+    if a.testMode and level and level > 0
+        and level >= (tonumber(a.testMinLevel) or 0)
+        and level <= (tonumber(a.testMaxLevel) or 0) then
+        return tonumber(a.testArmor)
+    end
+
+    -- Straight lookup, and -1 is a key like any other: it is the level the
+    -- client actually reports for a ?? mob, so the table's own [-1] row answers
+    -- for it without anything here special-casing the skull.
+    local _, class = UnitClass(unit)
+    local byClass  = class and a.baseArmor and a.baseArmor[class]
+    local base     = byClass and level and byClass[level]
+    if base then return base end
+    if a.useDefaultArmor then return tonumber(a.defaultArmor) end
+    return nil
+end
+
+-- nil wherever the gradient has nothing to say — switched off, a unit it
+-- doesn't apply to, or a mob with no armor figure — which is the caller's cue
+-- to leave the plate whatever colour it would otherwise have been.
+function Armor.gradientColor(d, unit)
+    local a = d.armor
+    if not (a and a.enabled) then return nil end
+    -- One or the other, never both. The settings page keeps these two switches
+    -- opposed as you click, and this is what makes the rule true of a profile
+    -- that was edited outside it: threat wins, being the one that ships on.
+    if d.threat and d.threat.enabled then return nil end
+    -- The same two exclusions threat makes, for much the same reasons: nothing
+    -- is being stripped off a unit you can't attack, and an enemy player's
+    -- class colour is not worth losing to a debuff meant for the boss — the
+    -- table below is keyed by class and level, and would match one.
+    if not UnitCanAttack("player", unit) then return nil end
+    if UnitIsPlayer(unit) then return nil end
+
+    local base = Armor.baseFor(a, unit)
+    if not base or base <= 0 then return nil end
+
+    local frac = Armor.reduction(a, unit) / base
+    if frac < 0 then frac = 0 elseif frac > 1 then frac = 1 end
+
+    -- Two segments rather than one lerp between the ends, so the middle colour
+    -- is actually reached at halfway instead of being an average of the other
+    -- two that never appears on a plate.
+    local c = a.colors or {}
+    local from, to, t
+    if frac < 0.5 then
+        from, to, t = c.empty, c.mid, frac * 2
+    else
+        from, to, t = c.mid, c.full, (frac - 0.5) * 2
+    end
+    if not (from and to) then return nil end
+
+    local s = Armor.scratch
+    for i = 1, 3 do
+        local lo, hi = from[i] or 1, to[i] or 1
+        s[i] = lo + (hi - lo) * t
+    end
+    return s
+end
+
 local function updateColor(f)
     local d = cfg()
     if not (d and f.unit) then return end
 
-    local npcColor = Data.GetNpcColor(f.npcID)
+    local npcColor   = Data.GetNpcColor(f.npcID)
+    local armorColor = Armor.gradientColor(d, f.unit)
+
+    -- The armor gradient stands exactly where a hand-tagged NPC colour would,
+    -- and its own switch settles the one plate that has both. It can never meet
+    -- a threat colour here — the two are mutually exclusive, see gradientColor —
+    -- so the ladder below is only ever threat against a tag, as it always was.
+    local base = npcColor
+    if armorColor and (npcColor == nil or d.armor.overrideNpcColor) then
+        base = armorColor
+    end
+
     local tc, alarm, warning = threatColor(d, f.unit)
 
     local chosen
-    if tc and npcColor then
-        -- Both apply. The NPC colour is the user's deliberate tag, so it wins by
-        -- default; threat only takes over when asked, and (with overrideOnlyOnAggro)
-        -- only once the state is worth shouting about. overrideOnGaining widens that
-        -- from "it has turned on me" to "it's about to".
+    if tc and base then
+        -- Both apply, which here means threat and a tagged NPC colour. The tag is
+        -- the user's deliberate one, so it wins by default; threat only takes over
+        -- when asked, and (with overrideOnlyOnAggro) only once the state is worth
+        -- shouting about. overrideOnGaining widens that from "it has turned on me"
+        -- to "it's about to".
         local t = d.threat
         local loud = alarm or (t.overrideOnGaining and warning)
         if t.overrideNpcColors and ((not t.overrideOnlyOnAggro) or loud) then
             chosen = tc
         else
-            chosen = npcColor
+            chosen = base
         end
     else
-        chosen = tc or npcColor or reactionColor(d, f.unit, f.kind)
+        chosen = tc or base or reactionColor(d, f.unit, f.kind)
     end
 
     f.health:SetStatusBarColor(rgb(chosen, 0.85, 0.16, 0.16))
@@ -1002,17 +1314,62 @@ local function updateHealth(f)
     f.health:SetMinMaxValues(0, max)
     f.health:SetValue(math.min(cur, max))
 
+    -- The execute marker's visibility; its look is updateStyle's. Re-applied only
+    -- when the answer changes (or updateStyle cleared it), since this runs at 10Hz
+    -- on every plate. Above the health-text early-out, which has nothing to do
+    -- with it. "In range" is the exact fraction, not the rounded percentage, and
+    -- compared multiplied out so 20 of 100 is in range without a float rounding
+    -- it either way.
+    if f.execOn then
+        -- The width snap, the same fault the target outline had: a line some
+        -- fraction of a pixel wide rounds each edge on its own as the plate moves,
+        -- and wobbles between one width and the next. Snapped once against the
+        -- scale of the moment, it went fractional as soon as that scale moved —
+        -- the engine growing the target's plate, the scale ease — and grew fatter
+        -- on the target too. So the widths are whole screen pixels against the
+        -- bar's CURRENT effective scale, re-done whenever that moves. This runs
+        -- straight after updateStyle and on every slow tick, like the border check.
+        local es = f.health:GetEffectiveScale()
+        if es and es > 0 and not (f.execScale and math.abs(es - f.execScale) <= 0.0001) then
+            f.execScale = es
+            local factor = PixelUtil and PixelUtil.GetPixelToUIUnitFactor
+                and PixelUtil.GetPixelToUIUnitFactor()
+            -- One screen pixel in the bar's units; without PixelUtil, one bar unit.
+            local px = (factor and factor > 0) and factor / es or 1
+            f.execMarker:SetWidth(f.execPx * px)
+            f.execGlowL:SetWidth(f.execGlowPx * px)
+            f.execGlowR:SetWidth(f.execGlowPx * px)
+        end
+
+        local show = (not f.execGate) or cur * 100 <= max * f.execGate
+        if show ~= f.execShown then
+            f.execShown = show
+            local glow = show and f.execGlowOn
+            f.execMarker:SetShown(show)
+            f.execGlowL:SetShown(glow)
+            f.execGlowR:SetShown(glow)
+        end
+    end
+
     local grp = f.group
-    if grp.showHealthText == false or grp.healthFormat == "none" then
-        f.healthText:SetText("")
+    local texts = f.healthTexts
+    if grp.showHealthText == false then
+        for _, fs in pairs(texts) do fs:SetText("") end
         return
     end
     local percent = math.floor(cur / max * 100 + 0.5)
-    -- Falls back rather than erroring on an unknown value: a profile imported
-    -- from a build that had a format this one doesn't should show SOMETHING.
-    local fmt = Data.HEALTH_FORMAT_BY_VALUE[grp.healthFormat or "percent"]
-        or Data.HEALTH_FORMAT_BY_VALUE.percent
-    f.healthText:SetText(fmt.build(shortNum(cur), percent, shortNum(max)))
+    local scur, smax = shortNum(cur), shortNum(max)
+    for _, slot in ipairs(Data.HEALTH_TEXT_SLOTS) do
+        local value = grp[slot.format] or "none"
+        if value == "none" then
+            texts[slot.key]:SetText("")
+        else
+            -- Falls back rather than erroring on an unknown value: a profile imported
+            -- from a build that had a format this one doesn't should show SOMETHING.
+            local fmt = Data.HEALTH_FORMAT_BY_VALUE[value] or Data.HEALTH_FORMAT_BY_VALUE.percent
+            texts[slot.key]:SetText(fmt.build(scur, percent, smax))
+        end
+    end
 end
 
 -- The client returns -1 for a unit whose level it won't state — the skull — once
@@ -1082,9 +1439,15 @@ local function updateName(f)
         -- How much room the name gets depends on where it is: sharing the strip above
         -- the bar means leaving room for the level text; on the bar it's bounded by the
         -- bar; below it has the whole width.
+        --
+        -- The level's own row is asked for rather than assumed: it is placed
+        -- independently now, and a level moved off the strip the name is on has no
+        -- claim on the name's width.
         local place = namePlacementFor(f, grp)
+        local levelRow = Data.NamePlacement(grp.levelPlacement or "aboveRight").row
+        local sharesWithLevel = grp.showLevel ~= false and levelRow == place.row
         local reserve = 0
-        if place.row == "above" and grp.showLevel ~= false then
+        if place.row == "above" and sharesWithLevel then
             reserve = 28
         elseif place.row == "inner" then
             reserve = 6
@@ -1133,18 +1496,28 @@ local totTestUntil = 0
 -- colour is its own setting rather than derived: a straight green-to-red blend
 -- spends its centre in a muddy olive. Setting it to the halfway blend of the
 -- ends gives the plain single fade back.
-local function healthRamp(g, frac)
+local function healthRamp(cfgT, frac)
     local r1, g1, b1, r2, g2, b2, t
     if frac >= 0.5 then
-        r1, g1, b1 = rgb(g.totRampMid,  1, 1, 0)
-        r2, g2, b2 = rgb(g.totRampFull, 0, 1, 0)
+        r1, g1, b1 = rgb(cfgT.totRampMid,  1, 1, 0)
+        r2, g2, b2 = rgb(cfgT.totRampFull, 0, 1, 0)
         t = (frac - 0.5) * 2
     else
-        r1, g1, b1 = rgb(g.totRampEmpty, 1, 0, 0)
-        r2, g2, b2 = rgb(g.totRampMid,   1, 1, 0)
+        r1, g1, b1 = rgb(cfgT.totRampEmpty, 1, 0, 0)
+        r2, g2, b2 = rgb(cfgT.totRampMid,   1, 1, 0)
         t = frac * 2
     end
     return r1 + (r2 - r1) * t, g1 + (g2 - g1) * t, b1 + (b2 - b1) * t
+end
+
+-- The ways the line comes to nothing — switched off, filtered out by unit type,
+-- or the unit isn't swinging at anybody — all leave the same three pieces to put
+-- away. The clipped copy among them: it is a sibling of the name rather than a
+-- child, so hiding the name does not take it with it.
+local function hideTargetOfTarget(f)
+    f.totText:Hide()
+    f.totClip:Hide()
+    f.totBar:Hide()
 end
 
 local function updateTargetOfTarget(f)
@@ -1154,11 +1527,43 @@ local function updateTargetOfTarget(f)
     local testing = now < totTestUntil
 
     -- Name-only plates get nothing even under test: the corner it hangs off belongs
-    -- to a bar that isn't on screen. Test mode does override the enable switch.
-    if not (g and f.unit) or f.nameOnly or not (g.totEnabled or testing) then
-        f.totText:Hide()
-        f.totBar:Hide()
+    -- to a bar that isn't on screen.
+    if not (g and f.unit) or f.nameOnly then
+        hideTargetOfTarget(f)
         return
+    end
+
+    -- Everything below reads `t`, not `g`: a unit type that has been given its own
+    -- target-of-target block runs the whole element off that instead. `overridden`
+    -- is only needed for the unit filter just below.
+    local t, overridden = totSettings(f, g)
+
+    -- Test mode does override the enable switch.
+    if not (t.totEnabled or testing) then
+        hideTargetOfTarget(f)
+        return
+    end
+
+    -- Which plates get the line at all. The split is the one the two unit tabs are
+    -- named for, so a friendly takes the same answer as its hostile counterpart.
+    --
+    -- Asked of `f.kind` rather than of the unit, which keeps this free in a function
+    -- that runs per plate at 10Hz: whether something is a player is the one thing
+    -- about it that cannot change while its plate is up, so the value cached at
+    -- attach can't go stale here the way a hostility check would.
+    --
+    -- Skipped for a unit type running its own block, which has already answered this
+    -- with its own enable switch — and by test mode along with the switch above, so
+    -- styling can still be previewed against whatever plates are on screen.
+    if not (testing or overridden) then
+        local units = g.totUnits or "all"
+        if units ~= "all" then
+            local isPlayer = f.kind == "enemyPlayer" or f.kind == "friendlyPlayer"
+            if isPlayer ~= (units == "player") then
+                hideTargetOfTarget(f)
+                return
+            end
+        end
     end
 
     -- The token is only built when there is something to build it for, so the
@@ -1171,9 +1576,7 @@ local function updateTargetOfTarget(f)
         name = UnitExists(tot) and UnitName(tot) or nil
     end
     if not name or name == "" then
-        f.totText:Hide()
-        f.totClip:Hide()
-        f.totBar:Hide()
+        hideTargetOfTarget(f)
         return
     end
 
@@ -1185,13 +1588,13 @@ local function updateTargetOfTarget(f)
     -- Classic Era reports health for units outside your group on a 0-100 scale, not
     -- real hit points, so nothing here shows a number. Clamped, because a heal in
     -- the same frame as the read can put current above maximum.
-    local mode = g.totColorMode or "class"
+    local mode = t.totColorMode or "class"
     -- Without the clipping API there is nothing to drain, so that mode becomes
     -- the plain health colour rather than a setting that does nothing.
     if mode == "drain" and not f.totCanClip then mode = "health" end
 
     local frac
-    if mode == "health" or mode == "drain" or g.totBarEnabled or testing then
+    if mode == "health" or mode == "drain" or t.totBarEnabled or testing then
         if testing then
             frac = (totTestUntil - now) / TOT_TEST_SECONDS
         else
@@ -1210,14 +1613,14 @@ local function updateTargetOfTarget(f)
     local cc = (mode == "class") and tot and UnitIsPlayer(tot) and classColorFor(tot)
     local cr, cg, cb
     if mode == "health" and frac then
-        cr, cg, cb = healthRamp(g, frac)
+        cr, cg, cb = healthRamp(t, frac)
     elseif mode == "drain" then
         -- Dim rather than invisible by default — the name still has to be readable.
-        cr, cg, cb = rgb(g.totSpentColor, 0.35, 0.35, 0.35)
+        cr, cg, cb = rgb(t.totSpentColor, 0.35, 0.35, 0.35)
     elseif cc then
         cr, cg, cb = cc[1], cc[2], cc[3]
     else
-        cr, cg, cb = rgb(g.totColor, 0.80, 0.80, 0.80)
+        cr, cg, cb = rgb(t.totColor, 0.80, 0.80, 0.80)
     end
     f.totText:SetTextColor(cr, cg, cb)
     f.totText:Show()
@@ -1228,7 +1631,7 @@ local function updateTargetOfTarget(f)
     if mode == "drain" and frac then
         local clip = f.totClip
         f.totFill:SetText(name)
-        f.totFill:SetTextColor(healthRamp(g, frac))
+        f.totFill:SetTextColor(healthRamp(t, frac))
         clip:ClearAllPoints()
         clip:SetPoint("TOPLEFT", f.totText, "TOPLEFT", 0, 0)
         clip:SetSize(math.max(1, (f.totText:GetStringWidth() or 0) * frac),
@@ -1239,7 +1642,7 @@ local function updateTargetOfTarget(f)
     end
 
     local bar = f.totBar
-    if not (g.totBarEnabled or testing) then
+    if not (t.totBarEnabled or testing) then
         bar:Hide()
         return
     end
@@ -1247,7 +1650,7 @@ local function updateTargetOfTarget(f)
     -- Zero means "as wide as the name", so this is redone per tick rather than in
     -- updateStyle: GetStringWidth only answers once the text is set, and the name is
     -- a different width for every unit.
-    local w = tonumber(g.totBarWidth) or 0
+    local w = tonumber(t.totBarWidth) or 0
     if w <= 0 then w = f.totText:GetStringWidth() or 0 end
     bar:SetWidth(math.max(1, w))
 
@@ -1255,12 +1658,12 @@ local function updateTargetOfTarget(f)
     -- has its own nudge pair, and hung off the text every move of the name dragged
     -- the bar along. Outer edge to outer edge, so a bar matching the name lines up
     -- and a fixed-width one still ends at the corner.
-    local x = tonumber(g.totBarX) or 0
-    local y = tonumber(g.totBarY) or 0
-    local right = (g.totAnchor or "bottomRight") ~= "bottomLeft"
+    local x = tonumber(t.totBarX) or 0
+    local y = tonumber(t.totBarY) or 0
+    local right = (t.totAnchor or "bottomRight") ~= "bottomLeft"
     local into  = (f.group and f.group.showCastBar ~= false) and f.cast or f.health
     bar:ClearAllPoints()
-    if g.totBarPlacement == "above" then
+    if t.totBarPlacement == "above" then
         -- Bottom edge where the name's top is, i.e. between the plate and the
         -- name — the 2px the name is dropped by is the gap it leaves behind.
         bar:SetPoint(right and "BOTTOMRIGHT" or "BOTTOMLEFT", into,
@@ -1275,8 +1678,8 @@ local function updateTargetOfTarget(f)
     -- Read above, where the name may already have wanted it.
     bar:SetValue(frac or 0)
 
-    if g.totBarGradient ~= false and frac then
-        bar:SetStatusBarColor(healthRamp(g, frac))
+    if t.totBarGradient ~= false and frac then
+        bar:SetStatusBarColor(healthRamp(t, frac))
     else
         bar:SetStatusBarColor(cr, cg, cb)
     end
@@ -1463,6 +1866,11 @@ local function clientAura(unit, index, filter)
     return name, icon, count, duration, expires, spellID, caster, dispel
 end
 
+-- Handed up to the armor gradient, which runs several hundred lines above this
+-- and needs exactly these two: it is one plate colour among several and belongs
+-- with the others, but the reader it scans debuffs with is this one.
+Armor.readAura, Armor.maxScan = clientAura, MAX_AURA_SCAN
+
 -- Classic Era fills duration and expirationTime in only for auras the PLAYER
 -- applied. Everything else — the rest of the raid's debuffs on the boss, a
 -- mob's own buffs — arrives zeroed, which drawAuraIcon correctly renders as an
@@ -1539,6 +1947,10 @@ local function readAuraStyle(o, g, pin, special)
     st.textSize = math.max(6, tonumber(o.timerSize) or 9)
     st.showTime = o.showTimer ~= false
     st.showQty  = o.showStacks ~= false
+    -- Undefined on anything that isn't a buffs/debuffs row (a special buff frame,
+    -- Boss Mods) rather than false, so this reads as "false" for those the same way
+    -- any other setting they never shipped would.
+    st.reverseSwipe = o.reverseSwipe and true or false
 
     st.borderSize = math.max(0, math.floor((tonumber(o.borderSize) or 1) + 0.5))
     st.br, st.bg, st.bb = rgb(o.borderColor, 0, 0, 0)
@@ -1609,6 +2021,11 @@ local function drawAuraIcon(row, index, st, icon, count, duration, expires, now,
     else
         setBorderShown(b.border, false)
     end
+
+    -- Set on every icon regardless of whether it's showing a cooldown this pass:
+    -- the frame is recycled, so a stale value from whatever this slot last drew
+    -- would otherwise ride along into a permanent aura that later gets a timer.
+    if b.cd.SetReverse then b.cd:SetReverse(st.reverseSwipe) end
 
     duration = tonumber(duration) or 0
     expires  = tonumber(expires)  or 0
@@ -3315,7 +3732,8 @@ local function updateTarget(f)
     local raise = t.enabled and t.raise and isTarget
     setPlateLevel(f, raise and raisedLevel() or f.baseLevel)
 
-    -- Target scale lives in updateStyle, so only re-run it when the flag flips.
+    -- The border counter-scale for the engine's target growth lives in
+    -- updateStyle, so only re-run it when the flag flips.
     if wasTarget ~= isTarget then updateStyle(f) end
 end
 
@@ -3323,11 +3741,122 @@ end
 -- Polled rather than event-driven: nameplate units come and go constantly, and
 -- routing eight spellcast events through a unit→plate map still misses a plate
 -- appearing partway through a cast.
-local function refreshCast(f)
+--
+-- One table rather than a local apiece, for the same reason `Icons` and `Boss`
+-- below are tables: this file is one Lua chunk, chunks get 200 locals, and it is
+-- at the ceiling.
+local Cast = {}
+
+-- The longest the flash spends fading out. It fades INSIDE its hold rather than
+-- after it, so "gone after a second" stays true whatever this is — the last of
+-- the hold is the fade. Halved for a hold too short to give this much away, so a
+-- 0.2s flash still spends half of itself solid.
+Cast.FADE = 0.35
+
+-- The flash raised and lowered as one. The bar carries its background, its fill
+-- and every string on it as children, so one call covers all of those — but the
+-- outline sits on `deco`, a different branch of the plate, and does not inherit
+-- from the bar. Textures rather than a frame: createBorder hands back a plain
+-- table of them, so there is nothing to SetAlpha but the pieces.
+function Cast.setAlpha(f, a)
+    f.cast:SetAlpha(a)
+    for _, side in ipairs(BORDER_SIDES) do f.castBorder[side]:SetAlpha(a) end
+end
+
+-- Blizzard's own word for it, so this reads in the client's language rather than
+-- in English on top of a translated UI.
+Cast.INTERRUPTED = _G.INTERRUPTED or "Interrupted"
+
+-- Hands the bar back to the normal cast strings. Safe to call on a plate with no
+-- flash on it, which is what lets every path out of a cast just call it.
+function Cast.endInterrupt(f)
+    if not f.castHeld then return end
+    f.castHeld = nil
+    -- Back to solid before anything else: a new cast arriving mid-fade draws over
+    -- this bar, and it has to be at full strength when it does.
+    Cast.setAlpha(f, 1)
+    f.castInterrupt:Hide()
+    local grp = f.group
+    f.castName:SetShown(not grp or grp.castShowName ~= false)
+    f.castTime:SetShown(not grp or grp.castShowTimer ~= false)
+end
+
+-- Started by UNIT_SPELLCAST_INTERRUPTED, alone in this section, because polling
+-- cannot answer the question. The poll sees that a cast has gone but not WHY it
+-- went, and a kicked cast and a finished one both simply stop being reported.
+--
+-- The event is taken as AUTHORITATIVE: if it fired for this unit, that unit was
+-- interrupted, and the flash is shown whatever the bar happened to be doing. It
+-- deliberately does not ask whether a cast was on screen first. The bar is polled
+-- at 10Hz and comes down on its own for reasons that have nothing to do with the
+-- kick — pushback moving the end time, the client dropping the cast between two
+-- ticks, a cast kicked so fast the poll never drew it — and every one of those is
+-- a real interrupt with nothing on the plate to say so. Gating on the bar's state
+-- lost exactly those, which is the case worth getting right.
+--
+-- `spellID` is the event's, and is what makes a flash possible over a bar that was
+-- never drawn: the icon otherwise holds whatever the last cast left on it.
+function Cast.startInterrupt(f, spellID)
+    local grp = f.group
+    if not (grp and grp.castShowInterrupt ~= false) then return end
+    -- The only thing still asked: whether this plate HAS a cast bar to flash. A
+    -- plate down to a name has none, nor has a unit type with it switched off.
+    if grp.showCastBar == false or f.nameOnly then return end
+
+    -- Cleared BEFORE the styling below, so the frame's own advance doesn't run
+    -- against a bar that is no longer reporting progress.
+    f.casting  = nil
+    f.castSeen = nil
+    local hold = math.max(0.1, tonumber(grp.castInterruptHold) or 1)
+    f.castFade = math.min(Cast.FADE, hold * 0.5)
+    f.castHeld = GetTime() + hold
+
+    -- From the event rather than from whatever the poll last put there. The two
+    -- agree for a cast the bar was showing; for one it never got to draw, this is
+    -- the only thing that knows.
+    if grp.castShowIcon ~= false and spellID then
+        local _, icon = Data.SpellInfo(spellID)
+        if icon then f.castIcon:SetTexture(icon) end
+    end
+
+    -- Solid to start with, in case the last flash on this plate was cut short
+    -- somewhere that never restored it.
+    Cast.setAlpha(f, 1)
+    f.cast:SetStatusBarColor(rgb(grp.castInterruptColor, 0.85, 0.15, 0.15))
+    -- Full rather than frozen wherever the cast got to: the bar has stopped being a
+    -- progress reading and become a block of colour carrying one word.
+    f.cast:SetMinMaxValues(0, 1)
+    f.cast:SetValue(1)
+    f.castName:Hide()
+    f.castTime:Hide()
+    f.castInterrupt:SetText(Cast.INTERRUPTED)
+    f.castInterrupt:Show()
+    -- Raises the bar rather than assuming it is already up: for every case this
+    -- function exists to catch, it is not.
+    showCast(f, true)
+end
+
+-- Runs every frame while a flash is up, in the same tick branch the cast fill
+-- advances on. Nothing eases here on a schedule of its own; the alpha is derived
+-- from how much of the hold is left, so a frame drop cannot leave it stranded
+-- part-way down.
+function Cast.tickInterrupt(f)
+    local left = f.castHeld - GetTime()
+    if left <= 0 then
+        Cast.endInterrupt(f)
+        showCast(f, false)
+        return
+    end
+    local fade = f.castFade or 0
+    if fade > 0 and left < fade then Cast.setAlpha(f, left / fade) end
+end
+
+function Cast.refresh(f)
     local unit = f.unit
     local grp  = f.group
     if not unit or grp.showCastBar == false or f.nameOnly then
         f.casting = nil
+        Cast.endInterrupt(f)
         showCast(f, false)
         return
     end
@@ -3341,9 +3870,18 @@ local function refreshCast(f)
 
     if not name or not startMS or not endMS then
         f.casting = nil
+        -- A kick flash outlives the cast it belongs to, so the poll tick that finds
+        -- the cast gone must leave the bar alone. The frame tick that reaches the
+        -- hold's expiry is what takes it down.
+        if f.castHeld then return end
         showCast(f, false)
         return
     end
+
+    -- A new cast beats a flash still on screen: what is happening now matters more
+    -- than a note about what just stopped. Ahead of everything below, so the colour
+    -- and the strings this sets are the ones that survive.
+    Cast.endInterrupt(f)
 
     local start = startMS / 1000
     f.castStart   = start
@@ -3363,7 +3901,7 @@ local function refreshCast(f)
     showCast(f, true)
 end
 
-local function advanceCast(f)
+function Cast.advance(f)
     if not f.casting then return end
     local now = GetTime()
     if now >= f.castEnd then
@@ -3387,7 +3925,7 @@ local function fullUpdate(f)
     updateHealth(f)
     updateColor(f)
     updateTarget(f)
-    refreshCast(f)
+    Cast.refresh(f)
     Icons.updateRaid(f)
     Icons.updateUnit(f)
     updateTargetOfTarget(f)
@@ -3412,6 +3950,9 @@ local function clearUnit(f)
     f.guid = nil
     f.unit, f.npcID, f.kind, f.group = nil, nil, nil, nil
     f.casting, f.castSeen = nil, nil
+    -- The flash belongs to the unit that just left, not to whoever lands on this
+    -- recycled plate next.
+    Cast.endInterrupt(f)
     f.isTarget = false
     -- Both wiped, not just the answer: keeping the timestamp would let the next
     -- occupant inherit "checked two seconds ago" and wear this one's icon.
@@ -3490,6 +4031,13 @@ local function attach(unit)
     -- A group switched off means "leave these alone", not "hide them" — the
     -- Blizzard plate comes back for that unit type.
     if not grp.enabled then
+        detach(base, f)
+        return
+    end
+    -- Friendly units only borrow the block while its "friendly too" switch is on.
+    -- Inside dungeons and raids they never reach here at all: the client makes
+    -- friendly plates there forbidden, and GetNamePlateForUnit hands back nil.
+    if (kind == "friendlyPlayer" or kind == "friendlyNPC") and grp.styleFriendly == false then
         detach(base, f)
         return
     end
@@ -3612,30 +4160,59 @@ local sizesPending = false
 -- tell which generation the next patch ships.
 local lastInsetReport = nil
 
--- Applied to all four sides, large enough to swamp whatever the client crops by.
--- It has to be "big enough" rather than measured: the crop isn't exposed and the
--- getter is unreadable, so there's nothing to subtract from. Same value Plater
--- ships for its "definitely clickable" state, and the expansion is clamped.
+-- Why the client crops at all: Blizzard's own plate pins its click area to
+-- BLIZZARD'S health bar (SetHitTestPoints, ±10px), which this module hides. Ours
+-- is a different size, so the enemy inset widens that area back out over the
+-- whole plate rect.
+--
+-- By the plate's own size per axis, NOT a swamp-it -10000. Blizzard's API doc
+-- says the area is clamped to the plate, but -10000 on both types arrived with
+-- near-misses on an enemy plate targeting a random friendly player in raids.
+-- That is what an unclamped stretch looks like. A plate-sized stretch reaches
+-- every edge of the plate from anywhere inside it, so where the clamp is real
+-- nothing changes. Where it isn't, the overreach is one plate, not the screen.
+--
+-- Friendly plates get no stretch at all. In dungeons and raids they are
+-- Blizzard's own (forbidden) plates, so Blizzard's click area already matches
+-- the bar you see, and every unit of stretch was invisible clickable space.
+-- Outside instances a friendly drawn with our wider bar takes clicks over its
+-- middle rather than its full width, which is the right side to err on.
 --
 -- Being global rather than per-plate is what makes the hit area follow the
--- nameplate on its own: one write covers every plate, present and future. What
--- each plate is worth clicking is decided by its SIZE (applyPlateSizes); this
--- just stops the client shrinking that back down.
-local HIT_INSET_EXPAND = -10000
+-- nameplate on its own: one write covers every plate, present and future.
+--
+-- nil is that plate-sized default. A number is the `/denp inset <n>` override,
+-- on all four sides of both types, so a client can be dialled in live.
+local hitInset = nil
 
--- Overridable live by `/denp inset <n>`, so a client that clamps differently can
--- be dialled in without a rebuild.
-local hitInset = HIT_INSET_EXPAND
+-- One table for the hit-test pieces added since, because this file sits at Lua
+-- 5.1's 200-local cap — one more file-scope local and the whole module fails to
+-- load. The click debugging section further down hangs its helpers off it too.
+--
+-- CLICK_THROUGH is the other direction: a crop this deep leaves nothing of the
+-- plate clickable, so clicks fall through to the world behind it. Plater's
+-- friendly "click through" toggle is exactly this value on the Friendly type.
+-- Classic Era has no SetNamePlateFriendlyClickThrough, so the inset is the only
+-- way there.
+local Hit = { CLICK_THROUGH = 10000 }
 
-local function applyHitInsets(n)
+-- Per axis: x for left and right, y for top and bottom. The friendly pair
+-- defaults to the enemy one: only the live apply splits them, the module-off
+-- reset hands both types back the same zeros.
+local function applyHitInsets(x, y, friendlyX, friendlyY)
     local report = {}
+    local values = {
+        Enemy    = { x = x, y = y },
+        Friendly = { x = friendlyX or x, y = friendlyY or y },
+    }
 
     local mgr = C_NamePlateManager
     if mgr and mgr.SetNamePlateHitTestInsets and Enum and Enum.NamePlateType then
         for _, key in ipairs({ "Enemy", "Friendly" }) do
             local kind = Enum.NamePlateType[key]
+            local v = values[key]
             if kind ~= nil then
-                local ok, err = pcall(mgr.SetNamePlateHitTestInsets, kind, n, n, n, n)
+                local ok, err = pcall(mgr.SetNamePlateHitTestInsets, kind, v.x, v.x, v.y, v.y)
                 table.insert(report, { name = "HitTestInsets." .. key, ok = ok, err = err })
             else
                 table.insert(report, { name = "HitTestInsets." .. key, missing = true })
@@ -3647,11 +4224,11 @@ local function applyHitInsets(n)
     -- plate rect" — its crop came from measuring Blizzard's health bar, not a hidden
     -- client-side shrink — so the swamp-it value the newer one needs has nothing to
     -- do here, and its behaviour past zero is untested on any client this runs on.
-    local old = math.max(n, 0)
     for _, key in ipairs({ "Enemy", "Friendly" }) do
         local fn = C_NamePlate["SetNamePlate" .. key .. "PreferredClickInsets"]
         if fn then
-            local ok, err = pcall(fn, old, old, old, old)
+            local ox, oy = math.max(values[key].x, 0), math.max(values[key].y, 0)
+            local ok, err = pcall(fn, ox, ox, oy, oy)
             table.insert(report, { name = "PreferredClickInsets." .. key, ok = ok, err = err })
         end
     end
@@ -3664,7 +4241,14 @@ local function clearClickInsets()
         sizesPending = true
         return
     end
-    applyHitInsets(hitInset)
+    local d = cfg()
+    local through = d and d.general and d.general.friendlyClickThrough
+    -- Hit.plateW/H are the size applyPlateSizes last handed the client; until it
+    -- has run there is nothing to stretch over, so zero.
+    local x = hitInset or -(Hit.plateW or 0)
+    local y = hitInset or -(Hit.plateH or 0)
+    local friendly = through and Hit.CLICK_THROUGH or (hitInset or 0)
+    applyHitInsets(x, y, friendly, friendly)
 end
 
 -- Returns the click box the current settings ask for, in base-plate units, plus
@@ -3730,6 +4314,9 @@ local function applyPlateSizes()
     local w, h = computePlateSize()
     if not w then return end
 
+    -- Read by clearClickInsets below: the enemy stretch is this size.
+    Hit.plateW, Hit.plateH = w, h
+
     local report = { w = w, h = h, calls = {} }
     for _, fn in ipairs(SIZE_SETTERS) do
         if C_NamePlate[fn] then
@@ -3769,20 +4356,34 @@ local function hookNamePlateDriver()
     end
 end
 
--- Every CVar the engine scales a plate by. The client scales by distance between
--- nameplateMinScale/MaxScale, then multiplies the targeted plate by
--- nameplateSelectedScale again, so the engine's 1.2 and ours compound — which is
--- why a plate could jump when targeted well past the 10-15% asked for. Pinning
--- them to 1 leaves this module's settings as the only thing sizing a plate.
+-- Every CVar the engine scales a plate by with distance. The client scales by
+-- distance between nameplateMinScale/MaxScale, which compounds with this
+-- module's scale settings. Pinning them to 1 leaves those settings as the only
+-- thing sizing a plate.
+--
+-- nameplateSelectedScale is deliberately not in here: it is the Target scale
+-- setting itself, written by pinPlateScales whether or not the pin is on. The
+-- engine applies it to the BASE plate, and the base plate is the click box, so
+-- that is the only way the targeted plate's click box grows with it. Scaling our
+-- own frame instead (as this module used to) grows the bar and leaves the box
+-- behind; doing both compounds.
 local SCALE_CVARS = {
-    "nameplateMinScale", "nameplateMaxScale", "nameplateSelectedScale",
+    "nameplateMinScale", "nameplateMaxScale",
     "nameplateLargerScale", "nameplateGlobalScale",
 }
 
 -- Restoring means putting back what YOU had, not what Blizzard ships: these are
 -- account-wide CVars this module didn't set, and guessing at defaults would
 -- overwrite a deliberate choice. The originals are snapshotted on first pin.
-local function restorePlateScales(g)
+--
+-- `withSelected` also hands back nameplateSelectedScale, which has its own
+-- snapshot because it is ours with the pin off too: only the module being
+-- switched off gives it back.
+local function restorePlateScales(g, withSelected)
+    if withSelected and g and g.savedSelectedScale ~= nil then
+        setCVarSafe("nameplateSelectedScale", g.savedSelectedScale)
+        g.savedSelectedScale = nil
+    end
     local saved = g and g.savedScaleCVars
     if not saved then return end
     for name, value in pairs(saved) do setCVarSafe(name, value) end
@@ -3791,7 +4392,23 @@ local function restorePlateScales(g)
     g.savedScaleCVars = nil
 end
 
-local function pinPlateScales(g)
+local function pinPlateScales(g, tgt)
+    -- A snapshot taken before the target scale moved onto this CVar still carries
+    -- it in the pin set. Its value there is the real original — the pin only ever
+    -- wrote 1 over it — so it becomes the separate snapshot rather than being lost.
+    local old = g.savedScaleCVars
+    if old and old.nameplateSelectedScale ~= nil then
+        if g.savedSelectedScale == nil then g.savedSelectedScale = old.nameplateSelectedScale end
+        old.nameplateSelectedScale = nil
+    end
+    if g.savedSelectedScale == nil then
+        local ok, v = pcall(GetCVar, "nameplateSelectedScale")
+        if ok and v ~= nil then g.savedSelectedScale = v end
+    end
+    -- The same expression updateStyle counter-scales the borders by; the two
+    -- have to agree or the target's outline comes out thicker than the rest.
+    setCVarSafe("nameplateSelectedScale", (tgt and tgt.enabled) and pct(tgt.scale, 115) or 1)
+
     if g.constantSize == false then
         restorePlateScales(g)
         return
@@ -3859,10 +4476,15 @@ local function applyEngineSettings()
     local g = d.general
 
     if isEnabled() then
-        pinPlateScales(g)
+        pinPlateScales(g, d.target)
         pinPlateAlphas(g)
         setCVarSafe("nameplateShowEnemies", g.showEnemies and 1 or 0)
-        setCVarSafe("nameplateShowFriends", g.showFriends and 1 or 0)
+        -- 11509 splits friendly plates by kind; nameplateShowFriends is written
+        -- as well, on whenever either is, so it can't veto them on a client that
+        -- still treats it as the master switch.
+        setCVarSafe("nameplateShowFriends", (g.showFriendlyPlayers or g.showFriendlyNPCs) and 1 or 0)
+        setCVarSafe("nameplateShowFriendlyPlayers", g.showFriendlyPlayers and 1 or 0)
+        setCVarSafe("nameplateShowFriendlyNPCs",    g.showFriendlyNPCs and 1 or 0)
         setCVarSafe("nameplateShowAll",     g.showAll and 1 or 0)
         setCVarSafe("nameplateMaxDistance", math.max(5, math.min(41, tonumber(g.maxDistance) or 41)))
         setCVarSafe("nameplateMotion",      g.stacking and 1 or 0)
@@ -4000,7 +4622,7 @@ driver:SetScript("OnUpdate", function(_, elapsed)
         if slow then
             updateHealth(f)
             updateColor(f)
-            refreshCast(f)
+            Cast.refresh(f)
             Icons.updateRaid(f)
             -- Self-throttling: this only reaches the tooltip every QUEST_RESCAN
             -- seconds per plate, the rest of the time it just re-reads a cache.
@@ -4033,7 +4655,13 @@ driver:SetScript("OnUpdate", function(_, elapsed)
         end
         -- Cast fill advances every frame (only for the handful of units actually
         -- casting), so the bar is smooth without polling everything at 60Hz.
-        if f.casting then advanceCast(f) end
+        if f.casting then
+            Cast.advance(f)
+        elseif f.castHeld then
+            -- A kick flash fading out, and then going. Reads the clock itself rather
+            -- than the pass's `now`, which is only set when aura learning is on.
+            Cast.tickInterrupt(f)
+        end
     end
 end)
 
@@ -4049,6 +4677,10 @@ driver:RegisterEvent("UNIT_LEVEL")
 driver:RegisterEvent("UNIT_FACTION")
 driver:RegisterEvent("UNIT_MAXHEALTH")
 driver:RegisterEvent("UNIT_AURA")
+-- The one spellcast event this module listens to. The bar itself is polled; this
+-- says only that the cast which just vanished was kicked rather than finished,
+-- which nothing else can tell us. See Cast.startInterrupt.
+driver:RegisterEvent("UNIT_SPELLCAST_INTERRUPTED")
 driver:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
 driver:RegisterEvent("RAID_TARGET_UPDATE")
 -- The objective→type map is built from the quest log, so it goes stale whenever
@@ -4106,11 +4738,19 @@ driver:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
     elseif event == "UNIT_FACTION" then
         local f = active[arg1]
         -- A faction flip can move the unit into a different settings group entirely, so
-        -- re-run the whole attach rather than just recolouring.
-        if f then attach(arg1) end
+        -- re-run the whole attach rather than just recolouring. `active` misses a
+        -- plate left to Blizzard (a friendly this module skips), and the flip may
+        -- be exactly what makes it ours.
+        if f or (type(arg1) == "string" and arg1:find("^nameplate")) then attach(arg1) end
     elseif event == "UNIT_MAXHEALTH" then
         local f = active[arg1]
         if f then updateHealth(f) end
+    elseif event == "UNIT_SPELLCAST_INTERRUPTED" then
+        -- (unitTarget, castGUID, spellID). The GUID is of no use here — nothing is
+        -- keyed by cast — but the spell ID names the icon for a flash over a bar the
+        -- poll never drew.
+        local f = active[arg1]
+        if f then Cast.startInterrupt(f, arg3) end
     elseif event == "UNIT_AURA" then
         -- Marked, not scanned: this fires for every aura tick on every unit in
         -- range, and the poll tick coalesces the burst into one scan per plate.
@@ -4177,10 +4817,10 @@ function NP.refresh()
         -- The insets and pinned CVars are globals the client keeps until something
         -- changes them, so switching the module off must hand them back.
         if not InCombatLockdown() then
-            applyHitInsets(0)
+            applyHitInsets(0, 0)
             local d = cfg()
             if d and d.general then
-                restorePlateScales(d.general)
+                restorePlateScales(d.general, true)
                 restorePlateAlphas(d.general)
             end
         end
@@ -4323,7 +4963,7 @@ local function safeSize(frame)
     return safeNumber(w), safeNumber(h)
 end
 
-local function hitInsetsFor(base)
+function Hit.insetsFor(base)
     local mgr = C_NamePlateManager
     if not (mgr and mgr.GetNamePlateHitTestInsets and Enum and Enum.NamePlateType) then
         return nil
@@ -4338,6 +4978,19 @@ local function hitInsetsFor(base)
     local l, r, t, b = safeNumber(rl), safeNumber(rr), safeNumber(rt), safeNumber(rb)
     if not (l and r and t and b) then return nil end
     return l, r, t, b, hostile and "enemy" or "friendly"
+end
+
+-- The getter reads back what was ASKED for, not what landed. Blizzard documents
+-- the hit area as clamped to the plate rect, so an expanding (negative) side is
+-- drawn as zero — drawn raw, a big stretch covers the screen in green. A crop that meets in the middle leaves nothing
+-- clickable at all, which is what click-through is. The fallback size is for a
+-- plate the client won't let us measure: only a click-through crop clears it.
+function Hit.effective(base, l, r, t, b)
+    l, r, t, b = math.max(l, 0), math.max(r, 0), math.max(t, 0), math.max(b, 0)
+    local w, h = safeSize(base)
+    local empty = l + r >= (w or Hit.CLICK_THROUGH)
+               or t + b >= (h or Hit.CLICK_THROUGH)
+    return l, r, t, b, empty
 end
 
 -- Keyed off the "mouseover" unit token for exactly the reason spelled out above
@@ -4385,15 +5038,26 @@ local function clickBoxOverlay(base)
 
         -- Re-anchored only when the insets actually change: they're per-type and
         -- effectively static, and this runs per plate per frame.
-        local l, r, t, b = hitInsetsFor(parent)
+        local l, r, t, b = Hit.insetsFor(parent)
         if l and (l ~= self.il or r ~= self.ir or t ~= self.it or b ~= self.ib) then
             self.il, self.ir, self.it, self.ib = l, r, t, b
-            -- Positive crops inwards, so the top-left corner moves in by (l, t)
-            -- and the bottom-right by (r, b).
+            local el, er, et, eb, empty = Hit.effective(parent, l, r, t, b)
+            self.empty = empty
             self:ClearAllPoints()
-            self:SetPoint("TOPLEFT",     parent, "TOPLEFT",      l, -t)
-            self:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -r,  b)
+            if empty then
+                -- Nothing to outline, and anchors that cross over would only make
+                -- an inside-out rect; the alpha below keeps it off screen.
+                self:SetAllPoints(parent)
+            else
+                -- Positive crops inwards, so the top-left corner moves in by (l, t)
+                -- and the bottom-right by (r, b).
+                self:SetPoint("TOPLEFT",     parent, "TOPLEFT",      el, -et)
+                self:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -er,  eb)
+            end
         end
+        -- Hidden by alpha rather than Hide(), which would stop this OnUpdate
+        -- noticing the toggle being switched back off.
+        self:SetAlpha(self.empty and 0 or 1)
 
         local over = unitIsHovered(parent)
         local cr, cg = over and 1 or 0, over and 0.85 or 1
@@ -4577,33 +5241,42 @@ local function dumpPlate(i, base, w, h)
         local hitL, hitR = (base:GetLeft() or 0) * bs, (base:GetRight() or 0) * bs
         local hitT, hitB = (base:GetTop() or 0) * bs, (base:GetBottom() or 0) * bs
 
-        local l, r, t, b, kind = hitInsetsFor(base)
+        local l, r, t, b, kind = Hit.insetsFor(base)
+        local empty = false
         if l then
+            -- Printed as read, measured as landed: the raw numbers say what was
+            -- asked for, the clamped ones where the edges really are.
+            local el, er, et, eb
+            el, er, et, eb, empty = Hit.effective(base, l, r, t, b)
             -- The insets are in plate units, so they scale with the plate.
-            hitL, hitR = hitL + l * bs, hitR - r * bs
-            hitT, hitB = hitT - t * bs, hitB + b * bs
-            debugPrint(("    hit insets (%s): L%.1f R%.1f T%.1f B%.1f"):format(kind, l, r, t, b))
+            hitL, hitR = hitL + el * bs, hitR - er * bs
+            hitT, hitB = hitT - et * bs, hitB + eb * bs
+            debugPrint(("    hit insets (%s): L%.1f R%.1f T%.1f B%.1f%s"):format(kind, l, r, t, b,
+                empty and "  |cffffff00click-through — this plate takes no clicks|r" or ""))
         else
             debugPrint("    hit insets: |cffff4040unreadable|r — box below is the raw plate rect")
         end
 
-        local barL, barR = (f:GetLeft() or 0) * fs, (f:GetRight() or 0) * fs
-        local gapL, gapR = barL - hitL, hitR - barR
-        -- Shifting the hit area right by d lifts gapR by d and drops gapL by d,
-        -- so half their difference is the shift and its sign is the direction.
-        local shift = (gapR - gapL) / 2
-        debugPrint(("    gap to hit edge: left %.1fpx, right %.1fpx%s")
-            :format(gapL, gapR,
-                math.abs(shift) > 0.5
-                    and ("  |cffff4040hit area sits %.1fpx to the %s of the bar|r")
-                        :format(math.abs(shift), shift > 0 and "right" or "left")
-                    or ""))
-        local barT, barB = (f:GetTop() or 0) * fs, (f:GetBottom() or 0) * fs
-        debugPrint(("    vertical gap: %.1fpx above the bar, %.1fpx below")
-            :format(hitT - barT, barB - hitB))
+        -- A click-through plate has no hit edge to measure the bar against.
+        if not empty then
+            local barL, barR = (f:GetLeft() or 0) * fs, (f:GetRight() or 0) * fs
+            local gapL, gapR = barL - hitL, hitR - barR
+            -- Shifting the hit area right by d lifts gapR by d and drops gapL by d,
+            -- so half their difference is the shift and its sign is the direction.
+            local shift = (gapR - gapL) / 2
+            debugPrint(("    gap to hit edge: left %.1fpx, right %.1fpx%s")
+                :format(gapL, gapR,
+                    math.abs(shift) > 0.5
+                        and ("  |cffff4040hit area sits %.1fpx to the %s of the bar|r")
+                            :format(math.abs(shift), shift > 0 and "right" or "left")
+                        or ""))
+            local barT, barB = (f:GetTop() or 0) * fs, (f:GetBottom() or 0) * fs
+            debugPrint(("    vertical gap: %.1fpx above the bar, %.1fpx below")
+                :format(hitT - barT, barB - hitB))
 
-        if gapL < 0 or gapR < 0 then
-            debugPrint("    |cffff4040the bar sticks out past the hit area on at least one side|r")
+            if gapL < 0 or gapR < 0 then
+                debugPrint("    |cffff4040the bar sticks out past the hit area on at least one side|r")
+            end
         end
     end
 
@@ -4726,15 +5399,18 @@ local function dumpClickArea()
     end
 end
 
--- The default (HIT_INSET_EXPAND) is what makes the whole plate clickable, and
--- it's a swamp-it value rather than a measured one because the client won't say
--- how much it crops. This stays so a client clamping differently can be dialled
--- in live rather than needing a rebuild.
+-- The default (nil) stretches enemy plates by their own size and leaves friendly
+-- ones as Blizzard made them; see the hitInset comment. This stays so a client
+-- clamping differently can be dialled in live rather than needing a rebuild, and
+-- `auto` puts the default back.
 local function setHitInset(raw)
+    local auto = raw == "auto"
     local n = tonumber(raw)
-    if not n then
-        debugPrint(("hit inset is %d (default %d). Usage: /denp inset <number> — negative expands the hit area, positive crops it.")
-            :format(hitInset, HIT_INSET_EXPAND))
+    if not (n or auto) then
+        local now = hitInset and tostring(hitInset)
+            or ("auto: enemy %d x %d, friendly 0"):format(-(Hit.plateW or 0), -(Hit.plateH or 0))
+        debugPrint(("hit inset is %s. Usage: /denp inset <number> or auto — negative expands the hit area, positive crops it, auto is the default.")
+            :format(now))
         return
     end
     if InCombatLockdown() then
@@ -4749,7 +5425,8 @@ local function setHitInset(raw)
     for _, c in ipairs(lastInsetReport or {}) do
         table.insert(applied, c.name .. (c.ok and " ok" or " FAILED"))
     end
-    debugPrint(("hit inset set to %d on all four sides: %s"):format(n, table.concat(applied, ", ")))
+    debugPrint(("hit inset set to %s: %s"):format(auto and "auto" or (n .. " on all four sides"),
+        table.concat(applied, ", ")))
     debugPrint("Now try clicking the far left and right ends of a health bar.")
 end
 
@@ -4786,6 +5463,9 @@ local function showClickPad(rawX, rawY)
     local padX, padY = clickPad(g)
     debugPrint(("click pad is |cffffff00%d|r x |cffffff00%d|r (default %d x %d)")
         :format(padX, padY, CLICK_PAD_X_DEFAULT, CLICK_PAD_Y_DEFAULT))
+    local offY = math.floor(tonumber(g.clickOffsetY) or 0)
+    debugPrint(("offset Y |cffffff00%d|r: %.1f of the Y pad above the bar, %.1f below")
+        :format(offY, padY / 2 + offY, padY / 2 - offY))
 
     local w, h, barW, barH = computePlateSize()
     if w then
@@ -4862,6 +5542,182 @@ local function testApply()
     debugPrint("Run this again in a few seconds: if it drifts back, something re-sizes plates after us.")
 end
 
+-- The armor gradient's test band, toggled from inside the dungeon it is for
+-- rather than from a settings window you'd have to leave the pull to open.
+-- A method on the Armor table rather than a local of its own, for the reason
+-- given where that table is declared; it lives down here because it is a slash
+-- command, and it needs debugPrint and NP.refresh, both of which are.
+function Armor.toggleTest()
+    local d = cfg()
+    local a = d and d.armor
+    if not a then return end
+
+    a.testMode = not a.testMode
+    NP.refresh()
+
+    if not a.testMode then
+        debugPrint("Armor test mode off. Mobs are back to the armor figures the list gives them, which for most of them is none.")
+        return
+    end
+
+    debugPrint(("Armor test mode ON: every mob level %d-%d now counts as %d armor, whatever it really has. Five sunders (%d) is %d%% of the way along the gradient.")
+        :format(tonumber(a.testMinLevel) or 0, tonumber(a.testMaxLevel) or 0,
+                tonumber(a.testArmor) or 0, (tonumber(a.sunderPerStack) or 0) * 5,
+                math.min(100, math.floor((tonumber(a.sunderPerStack) or 0) * 5
+                    / math.max(1, tonumber(a.testArmor) or 1) * 100 + 0.5))))
+
+    -- What it is for can't happen with either of these in the way, and both are
+    -- switches on another window: say so here rather than let it look broken.
+    if not a.enabled then
+        debugPrint("Debuff coloring itself is switched off, so nothing will change colour yet — Nameplates > Coloring > Debuffs.")
+    elseif d.threat and d.threat.enabled then
+        debugPrint("Threat coloring is on, and the two are one or the other — switch it off on Nameplates > Coloring > Threat.")
+    end
+end
+
+-- `/denp targetlog`: one chat line per target change, saying what changed it.
+-- Built for "a click on empty screen targeted a friendly nowhere near the
+-- cursor": the answer is in which of these it was —
+--   a frame under the cursor that targets a unit when clicked (its name and unit
+--   are printed), a key or macro (no mouse button in the last half second),
+--   or a world click. A world click on the unit you're mousing over is the game
+--   reading their plate or body under the cursor; on anyone else it isn't.
+-- Its own frame, so it works with the module switched off (the case worth
+-- comparing against). Built inside a function because this file's main chunk
+-- is at Lua's 200-local cap: even a do-block's locals count against it.
+function NP.SetupTargetLog()
+    local CLICK_WINDOW = 0.5
+    local lastButton, lastButtonAt, lastButtonDir
+    -- What the game had under the cursor when a button last went DOWN. A held
+    -- left button turns the camera and hides the cursor, and a click on the world
+    -- targets on release, so by the target change both readings below can say
+    -- nothing. The unit the click selects is the one under the cursor at press.
+    local pressAt, pressMouseover, pressUnder
+
+    local function frameLabel(frame)
+        if not frame then return "nothing" end
+        if frame == WorldFrame then return "WorldFrame (the game world)" end
+        local ok, forbidden = pcall(frame.IsForbidden, frame)
+        if not ok or forbidden then return "a locked Blizzard frame" end
+        local name = frame:GetName()
+            or (frame.GetDebugName and frame:GetDebugName())
+            or "an unnamed frame"
+        -- A secure unit button's whole job is targeting this on click.
+        local okU, unit = pcall(frame.GetAttribute, frame, "unit")
+        if okU and type(unit) == "string" and unit ~= "" then
+            name = ("%s |cffff4040(targets \"%s\" when clicked)|r"):format(name, unit)
+        end
+        return name
+    end
+
+    local function describeTarget()
+        if not UnitExists("target") then return "|cff808080cleared|r" end
+        local bits = {}
+        table.insert(bits, UnitCanAttack("player", "target") and "hostile"
+            or UnitIsFriend("player", "target") and "friendly" or "neutral")
+        table.insert(bits, UnitIsPlayer("target") and "player" or "NPC")
+        if UnitInRaid("target") then table.insert(bits, "in your raid")
+        elseif UnitInParty("target") then table.insert(bits, "in your party") end
+        -- A friendly with a plate here means the "friendly plates off" setting
+        -- isn't what the client is doing. Forbidden = Blizzard's locked plate.
+        local plate = C_NamePlate.GetNamePlateForUnit("target")
+        local locked = not plate and C_NamePlate.GetNamePlateForUnit("target", true)
+        table.insert(bits, plate and "has a nameplate"
+            or locked and "has a locked Blizzard nameplate" or "no nameplate")
+        return ("|cffffd200%s|r (%s)"):format(UnitName("target") or "?", table.concat(bits, ", "))
+    end
+
+    local function snapshotPress()
+        pressAt = GetTime()
+        if UnitExists("mouseover") then
+            local plate = C_NamePlate.GetNamePlateForUnit("mouseover")
+            local locked = not plate and C_NamePlate.GetNamePlateForUnit("mouseover", true)
+            pressMouseover = ("%s (%s, %s)"):format(UnitName("mouseover") or "?",
+                UnitCanAttack("player", "mouseover") and "hostile" or "friendly",
+                plate and "has a nameplate" or locked and "has a locked Blizzard nameplate" or "no nameplate")
+        else
+            pressMouseover = "nobody"
+        end
+        pressUnder = frameLabel(mouseFocusFrame())
+    end
+
+    local function onTargetChanged()
+        -- Printed whatever its age: a long camera drag ends in a mouse-up that can
+        -- land either side of the target change.
+        local cause
+        if not lastButtonAt then
+            cause = "no mouse click seen yet"
+        else
+            local age = GetTime() - lastButtonAt
+            cause = ("last mouse: %s %s %.2fs ago"):format(lastButton, lastButtonDir, age)
+            if age > CLICK_WINDOW and not IsMouseButtonDown() then
+                cause = cause .. " |cffff4040(so a key or macro did it)|r"
+            end
+        end
+        -- Every frame under the cursor, front-most first, where the client says.
+        local under = {}
+        local foci = GetMouseFoci and GetMouseFoci()
+        if foci and #foci > 0 then
+            for i = 1, math.min(#foci, 3) do table.insert(under, frameLabel(foci[i])) end
+        else
+            table.insert(under, frameLabel(mouseFocusFrame()))
+        end
+        local mo
+        if not UnitExists("mouseover") then
+            mo = "nobody"
+        elseif UnitExists("target") and UnitIsUnit("target", "mouseover") then
+            mo = "the new target"
+        else
+            mo = UnitName("mouseover") or "?"
+        end
+        debugPrint(("Target -> %s"):format(describeTarget()))
+        debugPrint(("    %s - under mouse: %s - mouseover: %s%s")
+            :format(cause, table.concat(under, ", "), mo,
+                    InCombatLockdown() and " - in combat" or ""))
+        if pressAt then
+            debugPrint(("    at the last press (%.2fs ago): mouseover: %s - under mouse: %s")
+                :format(GetTime() - pressAt, pressMouseover, pressUnder))
+        end
+    end
+
+    local function enabled()
+        local d = cfg()
+        return d and d.general and d.general.targetLog
+    end
+
+    local log = CreateFrame("Frame")
+    log:RegisterEvent("PLAYER_LOGIN")
+    log:RegisterEvent("PLAYER_TARGET_CHANGED")
+    -- Not on every build; without them "cause" can't tell a click from a key.
+    pcall(log.RegisterEvent, log, "GLOBAL_MOUSE_DOWN")
+    pcall(log.RegisterEvent, log, "GLOBAL_MOUSE_UP")
+    log:SetScript("OnEvent", function(_, event, arg1)
+        if event == "GLOBAL_MOUSE_DOWN" or event == "GLOBAL_MOUSE_UP" then
+            lastButton, lastButtonAt = arg1 or "mouse", GetTime()
+            lastButtonDir = event == "GLOBAL_MOUSE_DOWN" and "down" or "up"
+            -- Every click, so it is guarded: an error here would be a popup per click.
+            if event == "GLOBAL_MOUSE_DOWN" and enabled() then pcall(snapshotPress) end
+        elseif not enabled() then
+            return
+        elseif event == "PLAYER_TARGET_CHANGED" then
+            local ok, err = pcall(onTargetChanged)
+            if not ok then debugPrint("target log failed: " .. tostring(err)) end
+        elseif event == "PLAYER_LOGIN" then
+            debugPrint("Target log is ON — every target change prints here. /denp targetlog turns it off.")
+        end
+    end)
+
+    function NP.ToggleTargetLog()
+        local d = cfg()
+        if not (d and d.general) then return end
+        d.general.targetLog = not d.general.targetLog
+        debugPrint(d.general.targetLog
+            and "Target log ON, and it stays on across reloads. Every target change prints the new target, the last mouse click, and what was under the cursor. /denp targetlog again to stop."
+            or  "Target log off.")
+    end
+end
+NP.SetupTargetLog()
+
 -- Guarded: a module folder updated ahead of core would otherwise error at load
 -- over a listing, which is the least important thing this file does.
 if addon.RegisterSlash then
@@ -4870,9 +5726,11 @@ if addon.RegisterSlash then
         { "/denp click",            "outline the hit area on every nameplate" },
         { "/denp dump",             "print the click box measurements and API surface" },
         { "/denp apply",            "re-apply the plate size and report whether it moved" },
-        { "/denp inset <n>",        "set the hit-test inset live (negative expands)" },
+        { "/denp inset <n>/auto",   "set the hit-test inset live (negative expands)" },
         { "/denp clickpad [x] [y]", "show or set the click padding around the bar, and what it does to stacking" },
         { "/denp padbox [secs]",    "shade that padding on every nameplate on screen for 10 seconds" },
+        { "/denp armortest",        "flat armor on low-level mobs, so the debuff gradient can be watched in the Stockades" },
+        { "/denp targetlog",        "print every target change and what caused it (stays on across reloads)" },
     })
 end
 
@@ -4896,18 +5754,24 @@ SlashCmdList["DRIEVNAMEPLATES"] = function(msg)
     elseif cmd == "click" or cmd == "clickbox" then
         setClickDebug(not clickDebugShown)
         debugPrint(clickDebugShown
-            and "Overlay ON. The outline is the hit area as the client reports it, falling back to the raw plate rect when the insets can't be read — so where clicks actually land falling short of the outline is itself the finding. Yellow means the client agrees you're on that unit: drag the cursor in from outside and the edge where it turns yellow is the real one, wherever the outline is."
+            and "Overlay ON. The outline is the hit area as the client reports it, clamped to the plate rect the way the client clamps it, falling back to the raw plate rect when the insets can't be read — so where clicks actually land falling short of the outline is itself the finding. A click-through plate draws no box at all. Yellow means the client agrees you're on that unit: drag the cursor in from outside and the edge where it turns yellow is the real one, wherever the outline is."
             or  "Overlay off.")
     elseif cmd == "dump" then
         dumpClickArea()
     elseif cmd == "apply" then
         testApply()
+    elseif cmd == "armortest" or cmd == "armor" then
+        Armor.toggleTest()
+    elseif cmd == "targetlog" or cmd == "tlog" then
+        NP.ToggleTargetLog()
     else
         debugPrint("/denp click            : outline the hit area on every nameplate")
         debugPrint("/denp dump             : print the click box measurements and API surface")
         debugPrint("/denp apply            : re-apply the plate size and report whether it moved")
-        debugPrint("/denp inset <n>        : set the hit-test inset live (negative expands)")
+        debugPrint("/denp inset <n>/auto   : set the hit-test inset live (negative expands)")
         debugPrint("/denp clickpad [x] [y] : show or set the click padding around the bar, and what it does to stacking")
         debugPrint("/denp padbox [secs]    : shade that padding on every nameplate on screen for 10 seconds")
+        debugPrint("/denp armortest        : flat armor on low-level mobs, so the debuff gradient can be watched in the Stockades")
+        debugPrint("/denp targetlog        : print every target change and what caused it (stays on across reloads)")
     end
 end

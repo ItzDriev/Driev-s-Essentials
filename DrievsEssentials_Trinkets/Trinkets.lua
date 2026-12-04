@@ -916,9 +916,17 @@ local function processQueue(which)
     -- Gate: current trinket must have been used and its on-use buff expired.
     if not isSwapGateOpen(which) then return end
 
+    -- Whatever ranks below the worn trinket only gets a look while the worn one
+    -- is spent. A passive trinket is never spent, so without this two passives
+    -- under a used on-use trinket would each find the other "ready" below them
+    -- and trade places every tick.
+    local currentReady = currentID and trinketNearReady(currentID)
+
     for i = 1, #q.sort do
         local id = q.sort[i]
-        if id and id ~= currentID then
+        if id == currentID then
+            if currentReady then return end
+        elseif id then
             local stats = q.stats and q.stats[id]
             local numID = tonumber(id) or id
             local _, _, _, _, _, _, _, _, _, tex = GetItemInfo(numID)
@@ -1416,20 +1424,44 @@ positionMenu = function()
     end
 end
 
--- Lays out the two worn buttons from the configured padding and gap, resizes the
--- display to match, and re-docks the menu (whose position depends on both).
+-- Set when a layout is asked for mid-combat; flushed on PLAYER_REGEN_ENABLED.
+local layoutPending = false
+
+-- Lays out the two worn buttons from the configured orientation, order, padding
+-- and gap, resizes the display to match, and re-docks the menu (whose position
+-- depends on all of them). Side by side by default; vertical stacks them so the
+-- top trinket slot really is the top button, and reversing puts the bottom slot
+-- first either way.
 local function layoutDisplay()
     if not displayFrame then return end
+    -- The worn buttons are secure, so moving them — or resizing the frame they
+    -- hang off — is refused in combat. Re-run once it ends instead.
+    if InCombatLockdown() then
+        layoutPending = true
+        return
+    end
+    layoutPending = false
     local d   = getData()
     local gap = d.displayButtonGap or BTN_GAP
     local pad = d.displayEdgePad   or BTN_PAD
-    displayFrame:SetSize(BTN_SIZE * 2 + gap + pad * 2, BTN_SIZE + pad * 2)
+    local vertical = d.displayOrientation == "vertical"
+    local long, short = BTN_SIZE * 2 + gap + pad * 2, BTN_SIZE + pad * 2
+    if vertical then
+        displayFrame:SetSize(short, long)
+    else
+        displayFrame:SetSize(long, short)
+    end
     for which = 0, 1 do
         local btn = displayFrame["t"..which]
         if btn then
+            local pos  = d.displayReverse and (1 - which) or which
+            local step = pos * (BTN_SIZE + gap)
             btn:ClearAllPoints()
-            btn:SetPoint("TOPLEFT", displayFrame, "TOPLEFT",
-                pad + which * (BTN_SIZE + gap), -pad)
+            if vertical then
+                btn:SetPoint("TOPLEFT", displayFrame, "TOPLEFT", pad, -(pad + step))
+            else
+                btn:SetPoint("TOPLEFT", displayFrame, "TOPLEFT", pad + step, -pad)
+            end
         end
     end
     if menuFrame and menuFrame:IsShown() and getData().menuDocked ~= false then
@@ -2348,6 +2380,8 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             populateQueueSorts()
             initMasque()
         end
+        -- A layout change made mid-fight (orientation, order, gap) lands now.
+        if layoutPending then layoutDisplay() end
         local queued = combatQueue
         combatQueue = {}
         updateQueueIndicators()

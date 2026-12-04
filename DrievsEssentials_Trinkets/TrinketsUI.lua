@@ -58,6 +58,8 @@ addon.RegisterDefaults("trinkets", {
     displayEdgePad   = 0,
     displayButtonGap = 2,
     displayScale     = 1.0,
+    displayOrientation = "horizontal", -- "vertical" stacks the top slot above the bottom one
+    displayReverse   = false,  -- bottom slot first: on the left, or on top when vertical
     menuOrderEnabled = false,
     reverseClickSlots = false, -- swap left/right click targets: left = bottom slot, right = top slot
     elvuiSkinEnabled  = true,  -- auto-skin the Display/Bag Menu buttons when ElvUI/ShadowElvUI is loaded
@@ -1343,57 +1345,70 @@ local function buildTrinketsPanel(parent)
     layoutHeader:SetText("Layout")
     UI.tint(layoutHeader, C.red)
 
-    -- Orientation toggle (Horizontal / Vertical)
-    local orientRow = CreateFrame("Frame", nil, displayPanel)
-    orientRow:SetSize(310, 22)
-    orientRow:SetPoint("TOPLEFT", layoutHeader, "BOTTOMLEFT", 0, -10)
-
-    local orientLbl = orientRow:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    orientLbl:SetPoint("LEFT", 0, 0)
-    orientLbl:SetText("Orientation:")
-    UI.tint(orientLbl, C.textGrey)
-
+    -- Orientation toggle (Horizontal / Vertical). There are two: the bag menu's
+    -- below, and the display's two worn buttons further down. `key` is the
+    -- setting a row writes, `onPick` re-applies it, and `desc` is optional hover
+    -- help for both buttons. Returns the row and its refresh.
     local ORIENTS = { "horizontal", "vertical" }
     local ORIENT_LABELS = { horizontal = "Horizontal", vertical = "Vertical" }
-    local orientBtns = {}
 
-    local function refreshOrientation()
-        local d   = getTData()
-        local cur = (d and d.menuOrientation) or "horizontal"
-        for _, o in ipairs(ORIENTS) do
-            local b = orientBtns[o]
-            if b then
-                if o == cur then
-                    UI.tintBg(b, C.tabActive); UI.tintBorder(b, C.red)
-                else
-                    UI.tintBg(b, C.panelDark); UI.tintBorder(b, C.tabBorder)
+    local function buildOrientRow(key, onPick, desc)
+        local row = CreateFrame("Frame", nil, displayPanel)
+        row:SetSize(310, 22)
+
+        local lbl = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        lbl:SetPoint("LEFT", 0, 0)
+        lbl:SetText("Orientation:")
+        UI.tint(lbl, C.textGrey)
+
+        local btns = {}
+        local function refresh()
+            local d   = getTData()
+            local cur = (d and d[key]) or "horizontal"
+            for _, o in ipairs(ORIENTS) do
+                local b = btns[o]
+                if b then
+                    if o == cur then
+                        UI.tintBg(b, C.tabActive); UI.tintBorder(b, C.red)
+                    else
+                        UI.tintBg(b, C.panelDark); UI.tintBorder(b, C.tabBorder)
+                    end
                 end
             end
         end
+
+        local prev
+        for _, o in ipairs(ORIENTS) do
+            local b = CreateFrame("Button", nil, row, "BackdropTemplate")
+            b:SetSize(82, 20)
+            b:SetPoint("LEFT", prev or lbl, "RIGHT", 4, 0)
+            applyBackdrop(b, 1, C.panelDark, C.tabBorder)
+            local bl = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            bl:SetPoint("CENTER"); bl:SetText(ORIENT_LABELS[o]); UI.tint(bl, C.textWhite)
+            b:SetScript("OnEnter", function(self) UI.tintBorder(self, C.red) end)
+            b:SetScript("OnLeave", function() refresh() end)
+            b:SetScript("OnClick", function()
+                local d = getTData(); if d then d[key] = o end
+                refresh()
+                onPick()
+            end)
+            -- After the SetScripts: attachTooltip hooks them, and a later
+            -- SetScript would throw the hook away.
+            W.attachTooltip(b, "Orientation", desc)
+            btns[o] = b
+            prev = b
+        end
+        return row, refresh
     end
 
-    -- forward-declare so orient-button OnClick can call refreshPerLine
+    -- forward-declare so the orientation row's onPick can call refreshPerLine
     local refreshPerLine
 
-    local prevOb
-    for _, o in ipairs(ORIENTS) do
-        local b = CreateFrame("Button", nil, orientRow, "BackdropTemplate")
-        b:SetSize(82, 20)
-        b:SetPoint("LEFT", prevOb and prevOb or orientLbl, prevOb and "RIGHT" or "RIGHT", 4, 0)
-        applyBackdrop(b, 1, C.panelDark, C.tabBorder)
-        local bl = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        bl:SetPoint("CENTER"); bl:SetText(ORIENT_LABELS[o]); UI.tint(bl, C.textWhite)
-        b:SetScript("OnEnter", function(self) UI.tintBorder(self, C.red) end)
-        b:SetScript("OnLeave", function() refreshOrientation() end)
-        b:SetScript("OnClick", function()
-            local d = getTData(); if d then d.menuOrientation = o end
-            refreshOrientation()
-            if refreshPerLine then refreshPerLine() end
-            if addon.Trinkets then addon.Trinkets.buildMenu() end
-        end)
-        orientBtns[o] = b
-        prevOb = b
-    end
+    local orientRow, refreshOrientation = buildOrientRow("menuOrientation", function()
+        if refreshPerLine then refreshPerLine() end
+        if addon.Trinkets then addon.Trinkets.buildMenu() end
+    end)
+    orientRow:SetPoint("TOPLEFT", layoutHeader, "BOTTOMLEFT", 0, -10)
 
     -- Trinkets per row / per column
     local perLineRow = CreateFrame("Frame", nil, displayPanel)
@@ -1443,6 +1458,22 @@ local function buildTrinketsPanel(parent)
             end
         end)
     alignDD:SetPoint("LEFT", alignLbl, "RIGHT", 8, 0)
+
+    -- ── Display orientation ───────────────────────────────────────────────────
+    -- The two worn buttons side by side, or stacked so the Top and Bottom slots
+    -- sit top and bottom on screen as well. Reversing swaps which one comes first.
+    -- Placed by stackIn below, like the rest of the Display Menu's Layout tab.
+    local applyDisplayLayout = function() if addon.Trinkets then addon.Trinkets.layoutDisplay() end end
+
+    local dispOrientRow, refreshDispOrientation = buildOrientRow("displayOrientation", applyDisplayLayout,
+        "Horizontal puts the two trinket slots side by side. Vertical stacks them, the Top slot above the Bottom one.")
+
+    local dispReverseCB = createCheckbox(displayPanel, "Reverse order (bottom trinket first)", 300,
+        "Put the Bottom trinket slot first: on the left when horizontal, on top when vertical.")
+    dispReverseCB.OnChange = function(_, checked)
+        local d = getTData(); if d then d.displayReverse = checked end
+        applyDisplayLayout()
+    end
 
     -- ── Display Scale section ─────────────────────────────────────────────────
     local dispScaleHeader = displayPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
@@ -2062,8 +2093,6 @@ local function buildTrinketsPanel(parent)
         function() local d = getTData(); return (d and d.menuButtonGap) or 6 end,
         function(v) local d = getTData(); if d then d.menuButtonGap = v end end)
 
-    local applyDisplayLayout = function() if addon.Trinkets then addon.Trinkets.layoutDisplay() end end
-
     local dispGapRow, refreshDispButtonGap = makePadRow(btnGapRow, "Gap between the two trinkets:",
         function() local d = getTData(); return (d and d.displayButtonGap) or 2 end,
         function(v) local d = getTData(); if d then d.displayButtonGap = v end end,
@@ -2384,7 +2413,8 @@ local function buildTrinketsPanel(parent)
         { notifyCB, gap = 12 },
     })
     stackIn(dmLay, {
-        { dispScaleHeader, h = 18 }, { dispScaleRow, gap = 4 },
+        { dispOrientRow }, { dispReverseCB, gap = 10 },
+        { dispScaleHeader, gap = 16, h = 18 }, { dispScaleRow, gap = 4 },
         { dispGapRow, gap = 16 }, { dispEdgePadRow, gap = 6 },
         { dispLayerRow, gap = 16 },
     })
@@ -2425,6 +2455,8 @@ local function buildTrinketsPanel(parent)
         refreshOrientation()
         refreshPerLine()
         alignDD.Refresh()
+        refreshDispOrientation()
+        dispReverseCB:SetChecked(d.displayReverse or false)
         refreshDisplayScale()
         refreshScale()
         cdCB:SetChecked(d.showCooldowns ~= false)
@@ -2542,7 +2574,8 @@ end
 
 -- Adds the Trinkets entry to core's settings sidebar. Because this lives in the
 -- module, disabling the addon removes the tab entirely.
-UI.RegisterTab({ key = "trinkets", label = "Trinkets", order = 40, build = buildTrinketsPanel,
+UI.RegisterTab({ key = "trinkets", label = "Trinkets", order = 40, group = "gear",
+    desc = "Trinket menu, display and auto queue", build = buildTrinketsPanel,
     status = function()
         local d = addon.db and addon.db.settings and addon.db.settings.trinkets
         return d and d.enabled or false

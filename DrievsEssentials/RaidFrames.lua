@@ -20,22 +20,38 @@ local function getContainer()
     return CompactRaidFrameContainer
 end
 
+-- Largest box, in the container's own units, that could be the raid frames:
+-- the whole screen. Anything bigger is a measurement gone wrong.
+local function screenLimit(container)
+    local ratio = container:GetEffectiveScale() / UIParent:GetEffectiveScale()
+    return UIParent:GetWidth() / ratio, UIParent:GetHeight() / ratio
+end
+
 -- The container is sized for its maximum possible layout, not the current
 -- roster, so its own GetWidth()/GetHeight() massively overstates the visible
--- area. Walk its shown descendants instead and take the tightest bounding box.
--- These local-position getters are scale-invariant, so the result is consistent
--- regardless of any scale already applied.
+-- area. Take the tightest box around the unit buttons actually shown instead.
+-- Only unit buttons: the container also holds Blizzard Edit Mode's Selection
+-- overlay and the border frame, both as big as the container itself, and a
+-- released button keeps whatever stale anchor it last had. Any one of those
+-- stretched the proxy across the whole screen. Positions are read in the
+-- container's own units, so the result is the same at any applied scale.
 local function visibleBounds(container)
     local left, right, top, bottom
+    local maxW, maxH = screenLimit(container)
 
     local function scan(f)
-        if not f:IsShown() then return end
-        local l, r, t, b = f:GetLeft(), f:GetRight(), f:GetTop(), f:GetBottom()
-        if l and r and t and b and r > l and t > b then
-            left   = left   and math.min(left, l)   or l
-            right  = right  and math.max(right, r)  or r
-            top    = top    and math.max(top, t)    or t
-            bottom = bottom and math.min(bottom, b)  or b
+        if not f:IsShown() or f == container.Selection or f == container.borderFrame then return end
+        if f.healthBar then
+            if f.inUse == false then return end
+            local l, r, t, b = f:GetLeft(), f:GetRight(), f:GetTop(), f:GetBottom()
+            if l and r and t and b and r > l and t > b and r - l <= maxW and t - b <= maxH then
+                left   = left   and math.min(left, l)   or l
+                right  = right  and math.max(right, r)  or r
+                top    = top    and math.max(top, t)    or t
+                bottom = bottom and math.min(bottom, b)  or b
+            end
+            -- A button's auras can poke out past it; the button is the frame.
+            return
         end
         for _, kid in ipairs({ f:GetChildren() }) do scan(kid) end
     end
@@ -53,8 +69,12 @@ local function baseSize()
     if f then
         local l, r, t, b = visibleBounds(f)
         if l then return r - l, t - b end
+        -- No buttons shown (solo, or a party on raid-style party frames, which
+        -- live outside this container). The container's own size is only worth
+        -- having when it's a plausible one — mid-layout it's 3000x3000.
         local w, h = f:GetWidth(), f:GetHeight()
-        if w and w > 0 and h and h > 0 then return w, h end
+        local maxW, maxH = screenLimit(f)
+        if w and w > 0 and h and h > 0 and w <= maxW and h <= maxH then return w, h end
     end
     return FALLBACK_W, FALLBACK_H
 end
@@ -104,10 +124,9 @@ end
 -- ── move-mode proxy ──────────────────────────────────────────────────────
 local proxy
 
--- Base (scale-1) size captured once on entering move mode and reused for the
--- session. Blizzard's Edit Mode can change what's visible in the container while
--- open, so re-measuring on exit could disagree with entry — which turned
--- straight into scale drift compounding on every Edit Mode open/close.
+-- Base (scale-1) size captured once when the proxy comes out and reused until it
+-- goes away. Only the resize grip reads it now, to turn the proxy's size into a
+-- scale; nothing works the scale back out of it on save.
 local moveBaseW, moveBaseH
 
 -- Resizes/repositions the proxy to the raid frames' current tight bounding box.
@@ -118,14 +137,15 @@ local function snapToContainer()
     local container = getContainer()
     if not container then return end
 
-    local l, t, r, b = nil, nil, nil, nil
-    local vl, vr, vt, vb = visibleBounds(container)
-    if vl then
-        l, r, t, b = vl, vr, vt, vb
-    else
+    local l, r, t, b = visibleBounds(container)
+    if not l then
         l, r, t, b = container:GetLeft(), container:GetRight(), container:GetTop(), container:GetBottom()
+        local maxW, maxH = screenLimit(container)
+        if not (l and r and t and b) or r - l > maxW or t - b > maxH then return end
     end
-    if not (l and r and t and b) then return end
+
+    -- Re-based too, or the grip's next drag would scale from the old size and jump.
+    moveBaseW, moveBaseH = math.max(r - l, 1), math.max(t - b, 1)
 
     local ratio = container:GetEffectiveScale() / UIParent:GetEffectiveScale()
     f:ClearAllPoints()
@@ -217,7 +237,16 @@ local function getOrCreateProxy()
     return f
 end
 
-local function enterMoveMode()
+-- Our Edit Mode and Blizzard's can be open at the same time, each bringing the
+-- proxy out and putting it away on its own schedule. They share one session,
+-- held open while either still wants it: the second to open doesn't re-measure,
+-- and the first to close doesn't hide the proxy or drop its base size out from
+-- under the other. Blizzard's Edit Mode swaps preview frames into the container
+-- while it's open, so a re-measure part way through disagreed with the first —
+-- and the scale worked back out of that came out at the 200% clamp.
+local owners = {}   -- ["ui" | "blizzard"] = true
+
+local function showProxy()
     local f = getOrCreateProxy()
     local s = getData()
     moveBaseW, moveBaseH = baseSize()
@@ -268,7 +297,7 @@ local function enterMoveMode()
     end)
 end
 
-local function leaveMoveMode()
+local function hideProxy()
     if not proxy then return end
     addon.HideEditBox(proxy)
     proxy:EnableMouse(false)
@@ -278,6 +307,21 @@ local function leaveMoveMode()
     proxy:Hide()
     moveBaseW, moveBaseH = nil, nil
 end
+
+local function openFor(owner)
+    local wasOpen = next(owners) ~= nil
+    owners[owner] = true
+    if not wasOpen then showProxy() end
+end
+
+local function closeFor(owner)
+    owners[owner] = nil
+    if next(owners) == nil then hideProxy() end
+end
+
+-- The movable interface UI.EnterMoveMode drives (also its Modules-list parking).
+local function enterMoveMode() openFor("ui") end
+local function leaveMoveMode() closeFor("ui") end
 
 -- For the position-editor popup: read/write the proxy (TOPLEFT convention) and
 -- live-apply to the real frames, same as the drag preview.
@@ -296,21 +340,18 @@ local function setPosition(x, y)
     applyPosition()
 end
 
+-- Position only. The scale is already saved, live, by whatever changed it (the
+-- resize grip, the typed percentage), so there's nothing to work back out of the
+-- proxy's size — and working it back out against a fresh measurement is what
+-- snapped it to 200%. A hidden proxy (parked, or already put away) has nothing
+-- to say about where the frames are.
 local function savePosition()
-    if not proxy then return end
-    local s = getData()
-
+    if not (proxy and proxy:IsShown()) then return end
     local x, y = proxy:GetLeft(), proxy:GetTop()
     if x and y then
+        local s = getData()
         s.px, s.py = x, y
     end
-
-    local bw, bh = moveBaseW, moveBaseH
-    if not bw then bw, bh = baseSize() end
-    local w, h = proxy:GetSize()
-    local scale = ((w / bw) + (h / bh)) / 2
-    s.scale = math.max(MIN_SCALE, math.min(MAX_SCALE, scale))
-
     applyScale()
     applyPosition()
 end
@@ -329,27 +370,27 @@ end
 -- Manager is on, i.e. when WE own the position) so it drags alongside everything
 -- else; closing saves and hides. Mirrors the action bars' hook so the two move
 -- systems don't fight. Self-contained, NOT UI.EnterMoveMode, which would re-open
--- the settings window on exit.
-local blizzUnlocked = false
-
+-- the settings window on exit. Shares the proxy with our own Edit Mode through
+-- openFor/closeFor above.
 local function blizzardUnlock()
-    if InCombatLockdown() or blizzUnlocked then return end
+    if InCombatLockdown() or owners.blizzard then return end
     if not (addon.db and addon.db.settings) then return end
     -- Manager off → we don't reposition the raid frames, so leave them to
     -- Blizzard's own Edit Mode rather than showing a proxy that moves nothing.
     if getData().enabled == false then return end
-    blizzUnlocked = true
-    enterMoveMode()
+    openFor("blizzard")
 end
 
 local function blizzardLock()
-    if not blizzUnlocked then return end
-    blizzUnlocked = false
+    -- Blizzard's exit re-anchors the container to its own layout's position just
+    -- before this fires; put ours back even when the proxy never came out.
+    if not owners.blizzard then applyAll() return end
     savePosition()
-    leaveMoveMode()
+    closeFor("blizzard")
     -- The proxy's click opens the shared X/Y position editor; hide it too or it
-    -- lingers after Edit Mode closes (same fix the action bars needed).
-    if addon.UI and addon.UI.positionEditor then addon.UI.positionEditor:Hide() end
+    -- lingers after Edit Mode closes (same fix the action bars needed) — unless
+    -- our own Edit Mode is still using both.
+    if not owners.ui and addon.UI and addon.UI.positionEditor then addon.UI.positionEditor:Hide() end
 end
 
 local editModeHooked = false

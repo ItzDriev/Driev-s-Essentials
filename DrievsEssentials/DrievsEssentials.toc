@@ -1,7 +1,7 @@
-## Interface: 11507
+## Interface: 11509
 ## Title: |cfffb2c36Driev's|r |cffffffffEssentials|r
 ## Notes: Customizable settings collection for Classic Era.
-## Version: 1.3.4
+## Version: 1.3.6
 ## Author: Driev
 ## SavedVariables: DrievSettingsDB
 ## IconTexture: Interface\Icons\INV_Misc_Gear_01
@@ -21,10 +21,17 @@ Durations\NPCSpells.lua
 Durations\DiminishingReturns.lua
 
 State.lua
+EditMode.lua
 Raids.lua
 Raid.lua
 RaidFrames.lua
 TTK.lua
 Tooltip.lua
+HideErrors.lua
 Minimap.lua
 UI.lua
+
+# After UI.lua: both bars register as Edit Mode movables, and the settings
+# page hangs off the Extras tab.
+Ticks.lua
+TicksUI.lua

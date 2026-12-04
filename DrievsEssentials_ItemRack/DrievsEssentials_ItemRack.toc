@@ -10,6 +10,7 @@
 
 ItemRack.lua
 ItemRackEquip.lua
+ItemRackAutoSwap.lua
 ItemRackEvents.lua
 ItemRackButtons.lua
 ItemRackSets.lua

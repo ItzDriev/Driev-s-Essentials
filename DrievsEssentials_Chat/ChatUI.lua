@@ -697,11 +697,8 @@ local function getEditorPopup()
     UI.tint(title, C.red)
     panel.title = title
 
-    local closeBtn = CreateFrame("Button", nil, panel)
-    closeBtn:SetSize(24, 24)
-    closeBtn:SetPoint("TOPRIGHT", -6, -6)
-    local closeLbl = closeBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    closeLbl:SetPoint("CENTER"); closeLbl:SetText("X"); UI.tint(closeLbl, C.red)
+    local closeBtn = W.boxedClose(panel, 20)
+    closeBtn:SetPoint("TOPRIGHT", -8, -8)
     closeBtn:SetScript("OnClick", function() panel:Hide() end)
 
     local labelLbl = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -942,18 +939,7 @@ local function buildDataTextsPanel(parent)
     local sideSections = { bars = barsSection, labels = labelsSection }
     local sideBtns = {}
 
-    local function styleSideBtn(btn, active)
-        btn.active = active
-        if active then
-            UI.tintBg(btn, C.tabActive)
-            UI.tintBorder(btn, C.tabActiveBdr)
-            UI.tint(btn.text, C.textWhite)
-        else
-            UI.tintBg(btn, C.tabIdle)
-            UI.tintBorder(btn, C.tabBorder)
-            UI.tint(btn.text, C.textGrey)
-        end
-    end
+    local function styleSideBtn(btn, active) W.styleTab(btn, active) end
 
     local function showSide(key)
         for k, sec in pairs(sideSections) do sec:SetShown(k == key) end
@@ -1173,16 +1159,7 @@ local function buildDataTextsPanel(parent)
                 row:SetPoint("TOPRIGHT", listCol, "TOPRIGHT", -3, -3)
             end
             row.text:SetText(bars[id].name or ("Bar " .. id))
-            row.active = (id == selectedBarID)
-            if row.active then
-                UI.tintBg(row, C.tabActive)
-                UI.tintBorder(row, C.tabActiveBdr)
-                UI.tint(row.text, C.textWhite)
-            else
-                UI.tintBg(row, C.tabIdle)
-                UI.tintBorder(row, C.tabBorder)
-                UI.tint(row.text, C.textGrey)
-            end
+            W.styleTab(row, id == selectedBarID)
             row:SetScript("OnClick", function()
                 selectedBarID = id
                 refreshAll()
@@ -2077,14 +2054,7 @@ local function buildChatWindowsPanel(parent)
             -- thing that makes an unnamed row identifiable, so it's always shown.
             row.text:SetText(("%d. %s%s"):format(i, cfg.name or "",
                 i <= have and "" or "  |cff888888(new)|r"))
-            row.active = (i == selected)
-            if row.active then
-                UI.tintBg(row, C.tabActive); UI.tintBorder(row, C.tabActiveBdr)
-                UI.tint(row.text, C.textWhite)
-            else
-                UI.tintBg(row, C.tabIdle); UI.tintBorder(row, C.tabBorder)
-                UI.tint(row.text, C.textGrey)
-            end
+            W.styleTab(row, i == selected)
             row:SetScript("OnClick", function() selected = i; refreshAll() end)
             row:Show()
         end
@@ -2523,7 +2493,8 @@ local function buildChatShell(parent)
     return panel
 end
 
-UI.RegisterTab({ key = "chat", label = "Chat", order = 70, build = buildChatShell,
+UI.RegisterTab({ key = "chat", label = "Chat", order = 70, group = "interface",
+    desc = "Chat windows, channels, panels, alerts and DataText bars", build = buildChatShell,
     status = function()
         local d = addon.db and addon.db.settings and addon.db.settings.chat
         return d and d.enabled or false
