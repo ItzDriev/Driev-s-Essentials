@@ -1,6 +1,6 @@
 local addonName, addon = ...
 
-addon.version = "1.3.6"
+addon.version = "2.1.14"
 addon.title   = "Driev's Essentials"
 
 -- Public event bus for addons that don't use WeakAuras (TTK.lua uses
@@ -594,6 +594,19 @@ local function getCharKey()
     local name  = UnitName("player") or "Unknown"
     local realm = GetRealmName() or "Unknown"
     return name .. " - " .. realm
+end
+addon.GetCharKey = getCharKey
+
+-- Per-character storage beside the profiles, for settings a module lets one
+-- character keep apart from the shared profile. Keyed like profileAssignments,
+-- so it follows the character across profile switches. Valid from PLAYER_LOGIN.
+function addon.GetCharData()
+    if type(DrievSettingsDB) ~= "table" then return nil end
+    DrievSettingsDB.charData = DrievSettingsDB.charData or {}
+    local key = getCharKey()
+    local c = DrievSettingsDB.charData[key]
+    if not c then c = {}; DrievSettingsDB.charData[key] = c end
+    return c
 end
 
 -- Pre-profiles installs kept minimap/settings at the DB's top level. Move that
@@ -1236,14 +1249,23 @@ end)
 -- `entries` is an ordered list of { command, description } pairs, or a function
 -- returning one — Item Rack's aliases aren't known until it has seen which of
 -- them another addon already owns.
+--
+-- A command that writes something also names it, for the Commands page tooltip:
+--   changes = { "Tab > Sub-tab > Setting", ... }  what it writes, one per line,
+--             by its settings-page path, or plainly where there's no control
+--   note    = "..."  how it's kept (profile, live until reload, ...)
+-- `/driev help` ignores both.
 local slashGroups = {}
 
 function addon.RegisterSlash(label, entries)
     slashGroups[#slashGroups + 1] = { label = label, entries = entries }
 end
 
-local function printSlashHelp()
-    print("|cfffb2c36Driev's Essentials|r — slash commands:")
+-- The listing as it stands right now: { { label, entries }, ... } in registration
+-- order, function entries resolved and empty groups dropped. Shared by
+-- `/driev help` and the settings window's Commands page, so the two can't drift.
+function addon.GetSlashCommands()
+    local out = {}
     for _, group in ipairs(slashGroups) do
         local entries = group.entries
         if type(entries) == "function" then
@@ -1253,10 +1275,18 @@ local function printSlashHelp()
             entries = ok and result or nil
         end
         if type(entries) == "table" and #entries > 0 then
-            print("  |cffffd100" .. group.label .. "|r")
-            for _, entry in ipairs(entries) do
-                print(("    |cffdddddd%s|r — %s"):format(entry[1], entry[2]))
-            end
+            out[#out + 1] = { label = group.label, entries = entries }
+        end
+    end
+    return out
+end
+
+local function printSlashHelp()
+    print("|cfffb2c36Driev's Essentials|r — slash commands:")
+    for _, group in ipairs(addon.GetSlashCommands()) do
+        print("  |cffffd100" .. group.label .. "|r")
+        for _, entry in ipairs(group.entries) do
+            print(("    |cffdddddd%s|r — %s"):format(entry[1], entry[2]))
         end
     end
 end
@@ -1264,9 +1294,13 @@ end
 addon.RegisterSlash("Core", {
     { "/driev",              "open the settings window (also /dv, /dre)" },
     { "/driev help",         "this list" },
-    { "/driev debug on|off", "start or stop logging API events to SavedVariables" },
+    { "/driev debug on|off", "start or stop logging API events to SavedVariables",
+      changes = { "Debug logging switch (no settings page control)" },
+      note    = "Saved account-wide: it stays on across reloads until turned off." },
     { "/driev debug print",  "dump the saved log to chat" },
-    { "/driev debug clear",  "wipe the saved log" },
+    { "/driev debug clear",  "wipe the saved log",
+      changes = { "The saved debug log" },
+      note    = "Emptied for good, account-wide." },
 })
 
 SLASH_DRIEVSETTINGS1 = "/driev"

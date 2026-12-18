@@ -248,12 +248,8 @@ local function buildGeneralPanel(parent)
     local b = newBuilder(panel, "Frames")
 
     checkbox(b, "Enable Frames",
-        { "Restyles Blizzard's own player and target frames: a fat health bar with "
-            .. "the name inside it, your choice of health and power text, bar "
-            .. "textures and Dark Mode.",
-          "They stay Blizzard's frames — targeting, menus, auras, the cast bar and "
-            .. "target of target all work exactly as before, and moving them is "
-            .. "still done in Blizzard's own Edit Mode." },
+        { "Restyles Blizzard's player and target frames: a fat health bar with the name inside, custom health and power text, bar textures and Dark Mode.",
+          "They stay Blizzard's frames: targeting, menus, auras, cast bar and target of target work as before, and you move them in Blizzard's Edit Mode." },
         function() return data().enabled end,
         function(v)
             data().enabled = v
@@ -262,30 +258,22 @@ local function buildGeneralPanel(parent)
 
     section(b, "Bar textures")
     textureDropdown(b, "Health bar:", "healthTexture",
-        "Used by the player and target health bars. Any bar texture registered "
-            .. "with LibSharedMedia by this or another addon.")
+        "Player and target health bars. Any texture registered with LibSharedMedia.")
     textureDropdown(b, "Power bar:", "powerTexture",
-        "Used by the mana, rage and energy bars. The bar keeps its power type's "
-            .. "color either way.")
+        "Mana, rage and energy bars. The bar keeps its power type's colour.")
 
     section(b, "Numbers")
     dropdown(b, "Number style:", NUMBER_STYLES,
         function() return data().numberStyle or "full" end,
         function(v) data().numberStyle = v end,
-        "How health and power values are written on both frames. Percentages "
-            .. "are always whole numbers.")
+        "How health and power values are written on both frames. Percentages are whole numbers.")
     checkbox(b, "Show Dead / Ghost / Offline",
-        "Replaces the health numbers with the unit's state while it is dead, a "
-            .. "ghost or disconnected, centered on the bar.",
+        "Shows Dead, Ghost or Offline on the health bar instead of numbers.",
         function() return data().statusText ~= false end,
         function(v) data().statusText = v end)
     checkbox(b, "Estimate hidden health",
-        { "Classic Era only gives a percentage for players outside your group and "
-            .. "other players' pets. This works out their real health from the "
-            .. "combat log: the damage and healing they take against how far their "
-            .. "bar moves (the same idea as MiniHealthNumbers).",
-          "It has to see a few hits land first and gets closer the more it sees. "
-            .. "Until then the bar shows a percentage." },
+        { "Classic Era only shows a percentage for players outside your group (and their pets). This estimates their real health from the combat log by comparing damage and healing to how their bar moves.",
+          "Needs to see a few hits first and gets more accurate over time. Until then it shows a percentage." },
         function() return data().estimateHealth ~= false end,
         function(v) data().estimateHealth = v end)
 
@@ -300,45 +288,37 @@ local function buildFramePanel(parent, key)
     local b = newBuilder(panel, isPlayer and "Player Frame" or "Target Frame")
 
     checkbox(b, "Style the " .. noun .. " frame",
-        "Off hands this frame back to Blizzard untouched. Dark Mode still "
-            .. "darkens it either way.",
+        "Off returns this frame to Blizzard's style. Dark Mode still applies.",
         getter(key, "enabled", true), setter(key, "enabled"))
 
     section(b, "Layout")
     checkbox(b, "Fat health bar",
-        "Merges the name box into the health bar, so the bar is roughly twice "
-            .. "as tall and the name sits inside it.",
+        "Merges the name box into the health bar, making it about twice as tall with the name inside.",
         getter(key, "fat", true), setter(key, "fat"))
     checkbox(b, "Hide power bar",
-        "Drops the mana / rage / energy bar and lets the health bar fill its box "
-            .. "as well.",
+        "Hides the mana/rage/energy bar and lets the health bar fill its space.",
         getter(key, "hidePower", false), setter(key, "hidePower"))
     if isPlayer then
         dropdown(b, "Elite dragon:", ELITE_STYLES,
             getter(key, "elite", "none"), setter(key, "elite"),
-            "Wraps your own portrait in a target-style dragon. Purely cosmetic.")
+            "Adds a target-style dragon around your portrait. Cosmetic only.")
         checkbox(b, "Hide level at max level",
-            "Removes the level circle from the frame once you are max level. "
-                .. "Ignored while an elite dragon is selected — those sheets "
-                .. "always have the circle.",
+            "Hides the level circle once you're max level. Ignored while an elite dragon is selected.",
             getter(key, "hideLevel", false), setter(key, "hideLevel"))
     end
 
     section(b, "Health bar")
     dropdown(b, "Health color:", HEALTH_COLORS,
         getter(key, "healthColor", "class"), setter(key, "healthColor"),
-        { "Class color: players in their class color, everything else by "
-            .. "reaction — hostile red, neutral yellow, friendly green, and grey "
-            .. "once someone else has tagged it.",
-          "Reaction color: everyone by reaction. Blizzard green: the stock bar. "
-            .. "Custom color: the swatch below." })
+        { "Class colour: players by class, everything else by reaction (hostile red, neutral yellow, friendly green, grey if tapped).",
+          "Reaction colour: everyone by reaction. Blizzard green: the default bar. Custom colour: the swatch below." })
     swatch(b, "Custom color:",
         function()
             local c = frameData(key).customColor or { 0.10, 0.80, 0.10 }
             return c[1], c[2], c[3]
         end,
         function(r, g, bl) frameData(key).customColor = { r, g, bl } end,
-        "The health bar's color with Health color set to Custom color.")
+        "Health bar colour when Health color is set to Custom color.")
 
     return finish(b, shell)
 end
@@ -349,20 +329,14 @@ local function slotDropdowns(b, key, prefix, defaults)
     for i, slot in ipairs({ "Left", "Center", "Right" }) do
         dropdown(b, slot .. " text:", formats,
             getter(key, prefix .. slot, defaults[i]), setter(key, prefix .. slot),
-            { "What this end of the bar shows. Missing counts down from full and is "
-                .. "blank at full. A target whose health the game won't reveal (a "
-                .. "player outside your group) shows a percentage until Estimate "
-                .. "hidden health on the General tab has worked it out.",
-              "Absorb shows the shield on the unit and is blank without one; it needs "
-                .. "Absorbs switched on in its own tab." })
+            { "What this end of the bar shows. Missing is blank at full health. Hidden health (players outside your group) shows a percentage until Estimate hidden health has worked it out.",
+              "Absorb shows the unit's shield and is blank without one. Needs Absorbs turned on in its tab." })
     end
 end
 
 local function charMaxCheckbox(b, key, prefix)
     checkbox(b, "Current / Max with character panel open",
-        "While your character panel is open, a slot set to Current or Max shows "
-            .. "Current / Max instead, so both are in view while you compare gear. "
-            .. "Back to normal once it closes.",
+        "While your character panel is open, Current or Max shows Current / Max instead, for comparing gear.",
         getter(key, prefix .. "CharMax", false), setter(key, prefix .. "CharMax"))
 end
 
@@ -374,24 +348,20 @@ local function buildTextPanel(parent, key)
     section(b, "Name")
     checkbox(b, "Show name", nil, getter(key, "showName", true), setter(key, "showName"))
     checkbox(b, "Truncate name",
-        "Cuts the name off after the number of characters set below and ends it "
-            .. "with \"...\", so a long one stays clear of the health text.",
+        "Cuts the name off after the number of characters below and adds \"...\".",
         getter(key, "nameTruncate", false), setter(key, "nameTruncate"))
     stepper(b, "Max characters:", {
         min = 1, max = 40, step = 1,
         get = function() return tonumber(frameData(key).nameMaxChars) or 12 end,
         set = function(v) frameData(key).nameMaxChars = v end,
-    }, "How many characters of the name are kept while Truncate name is on, "
-        .. "not counting the \"...\". Spaces count.")
+    }, "Characters kept while Truncate name is on, not counting the \"...\". Spaces count.")
     dropdown(b, "Position:", NAME_POINTS,
         getter(key, "namePoint", "TOP"), setter(key, "namePoint"),
-        { "Where the name sits: inside the health bar when it's fat, otherwise in "
-            .. "the name box above it.",
+        { "Where the name sits: inside the health bar when it's fat, otherwise in the name box above it.",
           "The font's X and Y offsets below nudge it from there." })
     dropdown(b, "Color:", NAME_COLORS,
         getter(key, "nameColor", "white"), setter(key, "nameColor"),
-        "Class color falls back to reaction color for anything that isn't a "
-            .. "player. The font's Custom color below overrides this.")
+        "Non-players use reaction colour. The font's Custom color below overrides this.")
     fontBlock(b, "Name font", key, "nameFont", fonts.name)
 
     section(b, "Health text")
@@ -399,15 +369,12 @@ local function buildTextPanel(parent, key)
     charMaxCheckbox(b, key, "health")
     dropdown(b, "Placement:", PLACEMENTS,
         getter(key, "healthPlace", "auto"), setter(key, "healthPlace"),
-        "Automatic drops the numbers below the name when the name is at the top "
-            .. "of a fat bar (and above it when it's at the bottom), and centers "
-            .. "them otherwise.")
+        "Automatic moves the numbers below the name when the name is at the top of a fat bar (above it when it's at the bottom), and centres them otherwise.")
     stepper(b, "Edge inset:", {
         min = 0, max = 30, step = 1, suffix = "px",
         get = function() return tonumber(frameData(key).textInset) or 4 end,
         set = function(v) frameData(key).textInset = v end,
-    }, "How far the left and right texts, and a name placed at a side, sit in "
-        .. "from the ends of the bar.")
+    }, "Inset of the left and right texts (and a side-placed name) from the bar's ends.")
     fontBlock(b, "Health font", key, "healthFont", fonts.health)
 
     section(b, "Power text")
@@ -436,39 +403,32 @@ local function buildDarkPanel(parent)
     local b = newBuilder(panel, "Dark Mode")
 
     checkbox(b, "Enable Dark Mode",
-        { "Greys out and darkens Blizzard's frame art — the unit frame borders, the "
-            .. "minimap ring and its buttons, cast bar borders and the action bar.",
-          "Needs Frames enabled on the General tab. It works on the frames whether "
-            .. "or not they are restyled." },
+        { "Greys out and darkens Blizzard's frame art: unit frame borders, minimap ring and buttons, cast bar borders and the action bar.",
+          "Needs Frames enabled on the General tab. Works whether or not the frames are restyled." },
         darkGetter("enabled", false), darkSetter("enabled"))
     stepper(b, "Brightness:", {
         min = 0, max = 100, step = 5, suffix = "%",
         get = function() return tonumber(darkData().brightness) or 30 end,
         set = function(v) darkData().brightness = v end,
-    }, "How bright the darkened art is drawn: 0 is black, 100 is only greyed. "
-        .. "Cast bars and the action bar are drawn a little brighter, since their "
-        .. "art starts out darker.")
+    }, "Brightness of the darkened art: 0 is black, 100 is only greyed.")
 
     section(b, "Darken")
     checkbox(b, "Unit frames",
         "Player, target, target of target, pet and party frame borders.",
         darkGetter("unitFrames", true), darkSetter("unitFrames"))
     checkbox(b, "Minimap",
-        "The minimap ring, zone bar, zoom buttons, clock and the ring around every "
-            .. "minimap button — including other addons' buttons.",
+        "The minimap ring, zone bar, zoom buttons, clock and every minimap button's ring, including other addons'.",
         darkGetter("minimap", true), darkSetter("minimap"))
     checkbox(b, "Cast bars",
-        "The borders of your own, your pet's and your target's cast bars.",
+        "Cast bar borders for you, your pet and your target.",
         darkGetter("castBars", true), darkSetter("castBars"))
     checkbox(b, "Action bars",
-        "Blizzard's own action bar art, gryphons and button borders. Bars from "
-            .. "this addon's Action Bars module draw no border art of their own.",
+        "Blizzard's action bar art, gryphons and button borders.",
         darkGetter("actionBars", true), darkSetter("actionBars"))
 
     section(b, "Elite dragons")
     checkbox(b, "Keep target dragons in color",
-        "Paints an elite or rare elite target's dragon back in gold over the "
-            .. "darkened frame. A rare's silver dragon is left grey.",
+        "Keeps an elite target's dragon gold over the darkened frame. Rare (silver) dragons stay grey.",
         darkGetter("colorTargetDragon", true), darkSetter("colorTargetDragon"))
     checkbox(b, "Keep your own dragon in color",
         "The same for the dragon chosen under Player > Elite dragon.",
@@ -495,14 +455,8 @@ local function buildAbsorbPanel(parent)
     local b = newBuilder(panel, "Absorbs")
 
     checkbox(b, "Show absorb shields",
-        { "Draws Power Word: Shield, Ice Barrier, Mana Shield, the wards, Sacrifice "
-            .. "and protection potions on the health bars, shrinking as they soak "
-            .. "up damage.",
-          "Classic Era never reports a shield's size, so it is worked out: from the "
-            .. "spell itself (with your +healing on your own), and — once one of a "
-            .. "caster's shields has been seen to break — from exactly what that one "
-            .. "held. A priest's first shield can read a little off; after that it's "
-            .. "exact.",
+        { "Shows Power Word: Shield, Ice Barrier, Mana Shield, wards, Sacrifice and protection potions on health bars, shrinking as they absorb damage.",
+          "Classic Era doesn't report shield sizes, so they're estimated from the spell (and your +healing for your own), then learned exactly once a caster's shield is seen to break.",
           "Needs Frames enabled on the General tab." },
         absorbGetter("enabled", true), absorbSetter("enabled"))
 
@@ -511,18 +465,15 @@ local function buildAbsorbPanel(parent)
         "Blizzard's raid frames, and its raid-style party frames.",
         absorbGetter("raidFrames", true), absorbSetter("raidFrames"))
     checkbox(b, "Player and target frames",
-        "On the health bar, whether or not the frame is restyled. The Absorb text "
-            .. "formats under Player Text and Target Text show the number.",
+        "Drawn on the health bar, restyled or not. Use the Absorb text format under Player Text and Target Text for the number.",
         absorbGetter("unitFrames", true), absorbSetter("unitFrames"))
 
     section(b, "Look")
     checkbox(b, "Carry on over the health bar",
-        "A shield bigger than the health that's missing keeps going back over the "
-            .. "end of the health, so its whole size shows. Off, it stops at the end "
-            .. "of the bar.",
+        "A shield larger than the missing health wraps back over the health so its full size shows. Off: it stops at the end of the bar.",
         absorbGetter("overflow", true), absorbSetter("overflow"))
     checkbox(b, "Glow where it overflows",
-        "A bright edge where a shield bigger than the missing health begins.",
+        "A bright edge where an overflowing shield begins.",
         absorbGetter("glow", true), absorbSetter("glow"))
 
     local secs = Frames.absorbPreviewSeconds or 15
@@ -532,9 +483,8 @@ local function buildAbsorbPanel(parent)
         if Frames.previewAbsorbs then Frames.previewAbsorbs() end
     end)
     attachTooltip(preview, "Preview",
-        "Puts a shield worth a third of each unit's health on every frame for "
-            .. secs .. " seconds, so the look can be judged without a priest. "
-            .. "Frames and Absorbs both have to be on.")
+        "Shows a test shield (a third of each unit's health) on every frame for"
+            .. secs .. "seconds. Frames and Absorbs must both be on.")
 
     return finish(b, shell)
 end

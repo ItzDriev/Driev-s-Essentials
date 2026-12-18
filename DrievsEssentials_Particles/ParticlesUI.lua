@@ -107,7 +107,7 @@ local function buildRaidPanel(parent, raid, onEnableChanged)
     local anchor = enable
     if raid.key == "debug" then
         chatCB = createCheckbox(panel, "Show encounter messages in chat", 280,
-            "Prints each ENCOUNTER_START/END and the particle density changes that follow to the chat frame.")
+            "Prints encounter start/end and particle density changes to chat.")
         chatCB:SetPoint("TOPLEFT", enable, "BOTTOMLEFT", 0, -6)
         chatCB.OnChange = function(_, checked)
             particlesData(raid).chat = checked or nil
@@ -120,11 +120,10 @@ local function buildRaidPanel(parent, raid, onEnableChanged)
     headline:SetText("Select Bosses")
     UI.tint(headline, C.red)
 
-    local desc = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    desc:SetPoint("TOPLEFT", headline, "BOTTOMLEFT", 0, -4)
-    desc:SetWidth(560); desc:SetJustifyH("LEFT")
-    desc:SetText("Selected bosses keep particle effects enabled during their encounter (raid baseline is off). Linger keeps them on for a few extra seconds after the encounter ends, for lingering ground effects (Viscidus slime, Ouro residue, etc).")
-    UI.tint(desc, C.textGrey)
+    -- The Debug raid gets no explanation.
+    if raid.key ~= "debug" then
+        UI.infoIcon(headline, "Select bosses to have particles enabled for. Linger makes particles stay on for X amount of seconds after the boss fight is over.")
+    end
 
     -- One row per boss: [enable] name … [linger] [seconds]. A single column rather
     -- than a 3-up grid so the linger controls line up; the scroll panel handles
@@ -133,12 +132,12 @@ local function buildRaidPanel(parent, raid, onEnableChanged)
     local rowHeight = 24
 
     local lingerHdr = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    lingerHdr:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", LINGER_X - 4, -16)
+    lingerHdr:SetPoint("TOPLEFT", headline, "BOTTOMLEFT", LINGER_X - 4, -16)
     lingerHdr:SetText("Linger")
     UI.tint(lingerHdr, C.textDim)
 
     local secsHdr = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    secsHdr:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", SECS_X, -16)
+    secsHdr:SetPoint("TOPLEFT", headline, "BOTTOMLEFT", SECS_X, -16)
     secsHdr:SetText("Seconds")
     UI.tint(secsHdr, C.textDim)
 
@@ -241,14 +240,11 @@ local function buildGeneralPanel(parent)
     classHeader:SetText("Class Filter")
     UI.tint(classHeader, C.red)
 
-    local classDesc = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    classDesc:SetPoint("TOPLEFT", classHeader, "BOTTOMLEFT", 0, -4)
-    classDesc:SetText("Particle system only runs while playing a selected class")
-    UI.tint(classDesc, C.textGrey)
+    UI.infoIcon(classHeader, "The particle system only runs while you play a selected class.")
 
     local classGridAnchor = CreateFrame("Frame", nil, panel)
     classGridAnchor:SetSize(1, 1)
-    classGridAnchor:SetPoint("TOPLEFT", classDesc, "BOTTOMLEFT", 0, -10)
+    classGridAnchor:SetPoint("TOPLEFT", classHeader, "BOTTOMLEFT", 0, -10)
 
     local classCBs = {}
     local CLASS_COL_W, CLASS_ROW_H, CLASS_PER_COL = 120, 22, 3
@@ -289,14 +285,10 @@ local function buildGeneralPanel(parent)
     headline:SetText("Encounter Particle Level")
     UI.tint(headline, C.red)
 
-    local desc = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    desc:SetPoint("TOPLEFT", headline, "BOTTOMLEFT", 0, -4)
-    desc:SetWidth(560); desc:SetJustifyH("LEFT")
-    desc:SetText("Select the particle density used when particles are enabled for a boss encounter. Raids always use 0 between encounters, aka particles are disabled on trash. Outside of raids it will use the same particle density as selected here")
-    UI.tint(desc, C.textGrey)
+    UI.infoIcon(headline, "Select the particle density to use for selected boss encounters, particles are disabled on trash.")
 
     local rowLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    rowLabel:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", 0, -34)
+    rowLabel:SetPoint("TOPLEFT", headline, "BOTTOMLEFT", 0, -34)
     rowLabel:SetText("Encounter density:")
     UI.tint(rowLabel, C.textWhite)
 

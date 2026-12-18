@@ -625,11 +625,117 @@ local DEFAULTS = {
         testArmor    = 3500,
     },
 
+    -- ── Threat indicators ────────────────────────────────────────────────────
+    -- The third way a plate can say something about threat, and the only one
+    -- that doesn't touch the bar: light drawn AROUND the plate, from the
+    -- Textures\Threat*.tga art (tools/make_threat_textures.py rebuilds it).
+    -- Nothing here is part of the threat/armor pair above, so it runs on top of
+    -- either — armor colouring can own the bar while this owns the light.
+    --
+    --   meter     – an amber dome standing on the plate's top edge, as wide as
+    --               your share of the threat it takes to pull (tank mode: the
+    --               nearest challenger's share of yours)
+    --   warning   – an orange outline once that share reaches `warnAt`
+    --   overaggro – a red glow once you have it (tank mode: once you've lost it)
+    --
+    -- Tank mode is the Threat page's `threat.tankMode`: one fact about you,
+    -- read by both, whichever of them is switched on.
+    --
+    -- color is the halo, highlight the hot line at its centre. size scales the
+    -- art (100 = drawn for the bar's own height); alpha is its brightness.
+    --
+    -- That is `mode` "full". "single" shows one of the three instead, the one
+    -- `single.look` names, drawn whole and only for the last two stages, its
+    -- colour saying which: `close` once the warning would be up, `over` once
+    -- overaggro would. The three blocks below are not read in that mode.
+    --
+    -- `onTank`, in either mode: a stage before those two, while the mob is
+    -- attacking a tank who isn't you (Aggro.onTank).
+    threatIndicator = {
+        enabled   = true,
+        mode      = "full",
+        -- Solo, every mob you fight is on you by definition, so overaggro would
+        -- be lit on all of them and the meter pinned at full. Ticked, nothing
+        -- shows until you're in a party or raid.
+        groupOnly = false,
+        warnAt    = 80,
+        -- Pulls all three in towards the plate, in plate pixels. The art sits
+        -- just outside the outermost ring drawn round the bar (the target
+        -- highlight while one shows, else the border); this tucks it closer.
+        inset     = 0,
+        meter = {
+            enabled   = true,
+            -- "width": the dome grows out from the plate's centre with threat.
+            -- "height": always full width, rising off the bar instead.
+            -- "alpha": always full width, brightening with threat instead.
+            fill      = "width",
+            color     = { 1.00, 0.46, 0.00 },
+            highlight = { 1.00, 0.92, 0.62 },
+            size      = 100,
+            alpha     = 100,
+        },
+        warning = {
+            enabled   = true,
+            -- Carries the outline down each side as one stroke between the
+            -- target indicator's pins, where it otherwise fades to a soft glow
+            -- between the corners (the warningJoined art).
+            joinSides = false,
+            -- 1 (the plain line) to Data.THREAT_OUTLINE_THICKNESS. A thicker
+            -- line grows outward, so it still clears the pins.
+            thickness = 1,
+            -- Just the line and a thin rim of light round it, without the
+            -- wide glow (the art's noGlow halo).
+            noGlow    = false,
+            -- Keeps the plain square corners on the target too, instead of
+            -- bending them out round the target indicator's pins.
+            ignorePins = false,
+            color     = { 1.00, 0.37, 0.00 },
+            highlight = { 1.00, 0.92, 0.45 },
+            size      = 100,
+            alpha     = 100,
+        },
+        overaggro = {
+            enabled   = true,
+            color     = { 1.00, 0.00, 0.00 },
+            highlight = { 1.00, 0.45, 0.45 },
+            size      = 100,
+            alpha     = 100,
+        },
+        -- Lights the indicator in these colours while the mob is attacking a
+        -- tank who isn't you: a group member whose role is Tank (the leader's
+        -- Role Check, or the Group Finder), or the raid's assigned main tank.
+        -- Your own threat still comes first, so the warning and overaggro take
+        -- over from it. With all three looks it is the warning's outline, as
+        -- the warning block draws it; with one, that one. In tank mode it marks
+        -- a mob another tank has taken off you, rather than one you've lost.
+        onTank = {
+            enabled   = false,
+            color     = { 0.00, 0.50, 1.00 },
+            highlight = { 0.65, 0.88, 1.00 },
+        },
+        single = {
+            look  = "warning",   -- a Data.THREAT_INDICATOR_LOOKS value
+            joinSides = false,   -- as warning.joinSides, when look is "warning"
+            thickness = 1,       -- as warning.thickness, likewise
+            noGlow = false,      -- as warning.noGlow, likewise
+            ignorePins = false,  -- as warning.ignorePins, likewise
+            size  = 100,
+            alpha = 100,
+            close = { color = { 1.00, 0.37, 0.00 }, highlight = { 1.00, 0.92, 0.45 } },
+            over  = { color = { 1.00, 0.00, 0.00 }, highlight = { 1.00, 0.45, 0.45 } },
+        },
+    },
+
     target = {
         enabled        = true,
         highlight      = true,
         highlightColor = { 1.00, 1.00, 1.00 },
         highlightSize  = 2,
+        -- Recolours the targeted plate's health bar, over every other colour source.
+        -- Strength blends the bar's own colour towards it; 100 replaces it.
+        barHighlight      = false,
+        barHighlightColor = { 1.00, 1.00, 1.00 },
+        barHighlightAlpha = 100,   -- %
         -- Ornament around the targeted plate, from Data.TARGET_INDICATORS. "None" is the
         -- off switch, so this needs no separate enable flag.
         indicator             = "Pins",
@@ -794,6 +900,20 @@ local DEFAULTS = {
     npcs    = {},
     autoAdd = true,
     npcSeed = 0,
+
+    -- The Specific Unit tab: look overrides for single units. Off, like the
+    -- module itself, and with the switch off no plate reads a thing out of
+    -- `units`. The list ships empty and is the user's own; a removed entry is
+    -- stored as false (see Data.RemoveSpecificUnit), so nothing applyDefaults
+    -- does can ever bring one back.
+    --
+    -- [npcID or lowercased name] = { name, enabled, useColor, color, useNameColor,
+    --   nameColor, rename, useScale, scale, useWidth, width, useHeight, height,
+    --   useAlpha, alpha } | false
+    specificUnits = {
+        enabled = false,
+        units   = {},
+    },
 }
 
 addon.RegisterDefaults("nameplates", DEFAULTS)
@@ -1042,6 +1162,126 @@ for _, e in ipairs(Data.EXECUTE_MARKER_MODES) do
     Data.EXECUTE_MARKER_MODE_BY_VALUE[e.value] = e
 end
 
+-- ── Threat indicator art ─────────────────────────────────────────────────────
+-- The three looks of the threatIndicator block, made by
+-- tools/make_threat_textures.py. Every file is white with the glow in its
+-- alpha, drawn additively and tinted: `halo` with the style's colour, `core`
+-- (the hot line through the middle of it) with its highlight.
+--
+-- The art is drawn for a bar REF_BAR pixels tall and scaled by h / REF_BAR on a
+-- bar h tall. C is how far each look reaches out from the plate's edge.
+--
+-- overaggro is a nine-slice atlas: four corners of cw x ch texels around a
+-- band that stretches along each edge.
+--
+-- warning is corners only, so its corners can bend round a target indicator's
+-- pins (Aggro.wrapCoords): a pair of `cell`-texel cells per entry of `pinQ`,
+-- each the top-left and bottom-left corner of one shape. Variant 0 is the
+-- plain corner, square; variant i wraps a pin whose head reaches pinQ[i + 1] pixels
+-- out past the outline's frame. A cell reaches C out and E in past the
+-- corner, inside a `pad`-texel gutter, and the bands and sides are drawn from
+-- its inner gutter, where the art is uniform along the edge. warningJoined is
+-- the same layout with the sides drawn as one stroke between the pins' wraps.
+-- Each has a thicker version per thickness level past the first, laid out the
+-- same too: warning2..., warningJoined2... (ThreatWarning2.tga,
+-- ThreatWarningJoined2.tga). And each pin head the corners can wrap has its
+-- own set of all of them (Data.THREAT_OUTLINE_HEADS below).
+--
+-- `lines` is where the outline's hot line runs along each edge, in reference
+-- pixels out from the frame (WARN_TOP / WARN_BOT "o" and WARN_SIDE_O in the
+-- generator), and `core` how wide the plain line looks (its gaussian's half-
+-- height width, 2.355 sigma); `lineW` is how much wider than that it is drawn.
+-- The engine uses them to set the line square on the pixel grid
+-- (Aggro.wrapCoords).
+--
+-- `noGlow` is the same halo with its wide glow cut to a thin rim round the
+-- line, drawn in its place when the look's noGlow is set.
+--
+-- The meter is a single strip, C tall, stretched across the plate's top edge.
+-- New files need a full restart of the game client before it can load them.
+Data.THREAT_INDICATOR_REF_BAR = 57
+Data.THREAT_INDICATOR_ART = {
+    warning = {
+        halo = "Interface\\AddOns\\DrievsEssentials_Nameplates\\Textures\\ThreatWarning.tga",
+        core = "Interface\\AddOns\\DrievsEssentials_Nameplates\\Textures\\ThreatWarningCore.tga",
+        noGlow = "Interface\\AddOns\\DrievsEssentials_Nameplates\\Textures\\ThreatWarningNoGlow.tga",
+        size = 512, cell = 128, pad = 8, C = 52, E = 26,
+        lines = { top = 5.73, bottom = 4.91, side = 5.4, core = 1.95 }, lineW = 0,
+    },
+    warningJoined = {
+        halo = "Interface\\AddOns\\DrievsEssentials_Nameplates\\Textures\\ThreatWarningJoined.tga",
+        core = "Interface\\AddOns\\DrievsEssentials_Nameplates\\Textures\\ThreatWarningJoinedCore.tga",
+        noGlow = "Interface\\AddOns\\DrievsEssentials_Nameplates\\Textures\\ThreatWarningJoinedNoGlow.tga",
+        size = 512, cell = 128, pad = 8, C = 52, E = 26,
+        lines = { top = 5.73, bottom = 4.91, side = 5.4, core = 1.95 }, lineW = 0,
+    },
+    overaggro = {
+        halo = "Interface\\AddOns\\DrievsEssentials_Nameplates\\Textures\\ThreatOveraggro.tga",
+        core = "Interface\\AddOns\\DrievsEssentials_Nameplates\\Textures\\ThreatOveraggroCore.tga",
+        W = 256, H = 256, cw = 64, ch = 64, C = 48,
+    },
+    meter = {
+        halo = "Interface\\AddOns\\DrievsEssentials_Nameplates\\Textures\\ThreatMeter.tga",
+        core = "Interface\\AddOns\\DrievsEssentials_Nameplates\\Textures\\ThreatMeterCore.tga",
+        C = 48,
+    },
+}
+
+-- The pin heads the warning outline's corners are drawn to wrap (a target
+-- indicator preset's wrap.head; WARN_HEADS in the generator), each with the
+-- pin reaches its variants were drawn for: "" is Silver's, the entries above;
+-- "Pins" is its own set, warningPins, warningJoinedPins2 and so on
+-- (ThreatWarningPins.tga, ThreatWarningJoinedPins2.tga). Pins' reaches are
+-- closer together near its head's size, where the bigger plates land.
+Data.THREAT_OUTLINE_HEADS = {
+    [""] = { 0, 1.5, 3, 4.5, 6, 7.5, 9, 10.5 },
+    Pins = { 0, 3, 5.5, 7.5, 9.25, 10.75, 11.8, 12.8 },
+}
+-- The thicker outlines' entries, and Data.THREAT_OUTLINE_KEYS: the art key for
+-- each pin head, plain sides and joined, and thickness level.
+Data.THREAT_OUTLINE_THICKNESS = 4
+Data.THREAT_OUTLINE_WIDTHS = { 0, 1.5, 3, 4.5 }   -- WARN_THICK in the generator
+Data.THREAT_OUTLINE_KEYS = {}
+for head, pinQ in pairs(Data.THREAT_OUTLINE_HEADS) do
+    local keys = { plain = {}, joined = {} }
+    for n = 1, Data.THREAT_OUTLINE_THICKNESS do
+        for kind, key in pairs({ plain = "warning", joined = "warningJoined" }) do
+            local sfx = head .. (n > 1 and n or "")
+            local base = Data.THREAT_INDICATOR_ART[key]
+            local art = base
+            if sfx ~= "" then
+                art = {}
+                for k, v in pairs(base) do art[k] = v end
+                art.halo = base.halo:gsub("%.tga$", sfx .. ".tga")
+                art.core = base.core:gsub("Core%.tga$", sfx .. "Core.tga")
+                art.noGlow = base.noGlow:gsub("NoGlow%.tga$", sfx .. "NoGlow.tga")
+                art.lineW = Data.THREAT_OUTLINE_WIDTHS[n]
+                Data.THREAT_INDICATOR_ART[key .. sfx] = art
+            end
+            art.pinQ = pinQ
+            keys[kind][n] = key .. sfx
+        end
+    end
+    Data.THREAT_OUTLINE_KEYS[head] = keys
+end
+
+Data.THREAT_METER_FILLS = {
+    { value = "width",  label = "Width (grows from the centre)" },
+    { value = "height", label = "Height (rises off the bar)" },
+    { value = "alpha",  label = "Brightness (always full width)" },
+}
+
+-- threatIndicator.mode, and in "single" mode which look is the one.
+Data.THREAT_INDICATOR_MODES = {
+    { value = "full",   label = "All three, one after another" },
+    { value = "single", label = "One, colored by threat" },
+}
+Data.THREAT_INDICATOR_LOOKS = {
+    { value = "meter",     label = "Meter (glow along the top)" },
+    { value = "warning",   label = "Warning (outline)" },
+    { value = "overaggro", label = "Overaggro (top and bottom glow)" },
+}
+
 -- ── Name placement ───────────────────────────────────────────────────────────
 -- Each entry is the pair of anchor points plus the matching justification: a
 -- name anchored by its right edge and left-justified drifts as the text
@@ -1112,6 +1352,12 @@ Data.TARGET_INDICATORS = {
         desaturated = true,
         width = 4, height = 4,
         x = 2, y = 2,
+        -- See Silver's. Measured off the texture: the half-piece offset puts
+        -- the crop's centre on the bar's corner, and the head is a block at
+        -- 45 degrees round it whose faces sit 9 of the crop's 16 texels out
+        -- (2.25 units), its points cut flat by the crop's edge at 8. Too big
+        -- for Silver's art, so it has its own.
+        wrap = { r = 2.25, head = "Pins" },
     },
 
     ["Silver"] = {
@@ -1125,6 +1371,15 @@ Data.TARGET_INDICATORS = {
         width = 6, height = 6,
         autoScale = true,
         x = 1, y = 1,
+        -- The pin's head, for the threat warning outline to bend round
+        -- (Aggro.pinReach): how far it reaches out from the bar's corner
+        -- along each axis, `r`, in the same units as width/height. Silver's
+        -- head is a block set at 45 degrees whose outer face runs between
+        -- points one unit out from the corner (measured off an in-game
+        -- screenshot); the outline's art follows its faces. `head` names the
+        -- art drawn for a head of another shape (Data.THREAT_OUTLINE_HEADS);
+        -- without one, Silver's.
+        wrap = { r = 1 },
     },
 
     ["Ornament"] = {
@@ -3098,6 +3353,178 @@ function Data.SortedNpcs(filter)
         return a.id < b.id
     end)
     return out
+end
+
+-- ── Specific units ───────────────────────────────────────────────────────────
+-- Look overrides for single units. An NPC is keyed by its NPC ID (a number), the
+-- same as the NPC List, so every NPC on that list can be picked and customised
+-- without retyping it and a rename can't break the link. Anything else — a
+-- player, an NPC you only know by name — is keyed by its lowercased name (a
+-- string), so the two kinds of key can never collide. The engine reads them
+-- through Data.UnitOverride and nothing else, so the master switch being off is
+-- one check that leaves every plate exactly as it was.
+
+-- The block, ensured. nil before core has resolved a profile.
+function Data.SpecificUnits()
+    local d = Data.Get()
+    if not d then return nil end
+    if type(d.specificUnits) ~= "table" then d.specificUnits = {} end
+    local s = d.specificUnits
+    if type(s.units) ~= "table" then s.units = {} end
+    return s
+end
+
+-- The name key: trimmed and lowercased, so "ragnaros " typed into the box finds
+-- Ragnaros' plate. string.lower leaves non-ASCII letters alone, which is fine:
+-- both sides of the lookup go through here.
+function Data.SpecificUnitKey(name)
+    if type(name) ~= "string" then return nil end
+    name = name:match("^%s*(.-)%s*$")
+    if name == "" then return nil end
+    return name:lower()
+end
+
+-- Switches a unit's overrides on, creating its entry the first time. A new entry
+-- comes with its health bar colour ticked, the same as adding an NPC on the NPC
+-- List — switching one on and seeing nothing change would look broken. Every
+-- other override starts unticked, holding the value it will use once ticked.
+-- `key` is an NPC ID or a name key; `name` is what the list shows for it.
+function Data.EnableSpecificUnit(key, name)
+    local s = Data.SpecificUnits()
+    if not (s and key) then return nil end
+    local e = s.units[key]
+    if type(e) ~= "table" then
+        e = {
+            useColor     = true,
+            color        = Data.ColorByName("magenta"),
+            useNameColor = false,
+            nameColor    = { 1, 1, 1 },
+            useScale     = false,
+            scale        = 120,
+            useWidth     = false,
+            width        = 180,
+            useHeight    = false,
+            height       = 22,
+            useAlpha     = false,
+            alpha        = 100,
+        }
+        s.units[key] = e
+    end
+    -- Kept fresh, so an NPC that drops off the NPC List still has a name to be
+    -- listed under.
+    if type(name) == "string" and name ~= "" then e.name = name end
+    e.enabled = true
+    return e
+end
+
+-- The NPC ID in a creature's GUID, or nil for anything else. Pets are left out
+-- on purpose: a hunter's pet carries its creature's ID, and customising "that
+-- wolf" shouldn't reach every wolf of the same kind.
+function Data.NpcIDFromGUID(guid)
+    if type(guid) ~= "string" then return nil end
+    local kind, _, _, _, _, id = strsplit("-", guid)
+    if kind == "Creature" or kind == "Vehicle" then return tonumber(id) end
+    return nil
+end
+
+-- An NPC on the NPC List whose name matches, so typing a listed NPC's name links
+-- to its ID rather than starting a separate by-name entry for it.
+function Data.FindNpcByName(name)
+    local d = Data.Get()
+    local key = Data.SpecificUnitKey(name)
+    if not (d and d.npcs and key) then return nil end
+    for id, e in pairs(d.npcs) do
+        if type(e) == "table" and Data.SpecificUnitKey(e.name) == key then return id end
+    end
+    return nil
+end
+
+-- Adds by typed name: the NPC List's ID where the name is on it, else the name.
+-- Returns the key it went in under.
+function Data.AddSpecificUnit(name)
+    local key = Data.FindNpcByName(name) or Data.SpecificUnitKey(name)
+    if not key then return nil end
+    Data.EnableSpecificUnit(key, name:match("^%s*(.-)%s*$"))
+    return key
+end
+
+-- Stored as false rather than cleared, so no defaults pass can ever bring an
+-- entry back. Every reader checks for a table, so false reads as "not set".
+function Data.RemoveSpecificUnit(key)
+    local s = Data.SpecificUnits()
+    if s and key and s.units[key] ~= nil then s.units[key] = false end
+end
+
+-- Everything the tab's list shows: every NPC on the NPC List, whether or not it
+-- has overrides, plus every entry that isn't on it (players, names, and NPCs
+-- since removed from the NPC List). Switched-on entries first — they are the
+-- ones you come back to — then by name, so the order is stable.
+--
+-- Each item: { key, name, zone, entry (table or nil), npc (true when the NPC
+-- List has it) }.
+function Data.SpecificUnitList(filter)
+    local out = {}
+    local d = Data.Get()
+    local s = Data.SpecificUnits()
+    if not (d and s) then return out end
+    filter = filter and filter ~= "" and filter:lower() or nil
+
+    local function push(key, name, zone, npc)
+        local e = s.units[key]
+        if type(e) ~= "table" then e = nil end
+        if filter then
+            local hay = ((name or "") .. " " .. (zone or "") .. " "
+                .. (e and e.rename or "") .. " " .. tostring(key)):lower()
+            if not hay:find(filter, 1, true) then return end
+        end
+        out[#out + 1] = { key = key, name = name, zone = zone, entry = e, npc = npc }
+    end
+
+    for id, e in pairs(d.npcs or {}) do
+        if type(e) == "table" then push(id, e.name or ("NPC " .. id), e.zone, true) end
+    end
+    for key, e in pairs(s.units) do
+        if type(e) == "table" and not (type(key) == "number" and d.npcs and d.npcs[key]) then
+            push(key, e.name or tostring(key), nil, false)
+        end
+    end
+
+    table.sort(out, function(a, b)
+        local ae = a.entry and a.entry.enabled and true or false
+        local be = b.entry and b.entry.enabled and true or false
+        if ae ~= be then return ae end
+        local an, bn = (a.name or ""):lower(), (b.name or ""):lower()
+        if an ~= bn then return an < bn end
+        return tostring(a.key) < tostring(b.key)
+    end)
+    return out
+end
+
+-- How many entries are switched on, for the tab's count.
+function Data.SpecificUnitCount()
+    local s = Data.SpecificUnits()
+    local n = 0
+    for _, e in pairs(s and s.units or {}) do
+        if type(e) == "table" and e.enabled then n = n + 1 end
+    end
+    return n
+end
+
+-- The override entry for a plate's unit, or nil when the module is off or
+-- nothing switched on matches. The NPC ID is asked first, then the name, so an
+-- NPC's own entry beats a by-name one that happens to share its name. The engine
+-- caches the answer on the plate at attach, so this runs once per unit rather
+-- than per repaint.
+function Data.UnitOverride(unit, npcID)
+    local d = Data.Get()
+    local s = d and d.specificUnits
+    if not (type(s) == "table" and s.enabled and type(s.units) == "table") then return nil end
+    local e = npcID and s.units[npcID]
+    if type(e) == "table" and e.enabled then return e end
+    local key = Data.SpecificUnitKey(unit and UnitName(unit))
+    e = key and s.units[key]
+    if type(e) == "table" and e.enabled then return e end
+    return nil
 end
 
 -- ── Export / import ──────────────────────────────────────────────────────────

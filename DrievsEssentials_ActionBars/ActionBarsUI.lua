@@ -197,6 +197,19 @@ local function makeForm(panel)
         return fs
     end
 
+    -- Section heading in the stacking flow: large red, same look as panel titles.
+    -- `desc` becomes an (i) beside it, never text under it.
+    function F.header(str, desc)
+        local fs = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+        place(fs)
+        fs:SetJustifyH("LEFT")
+        fs:SetText(str)
+        UI.tint(fs, C.red)
+        UI.infoIcon(fs, desc)
+        prev = fs
+        return fs
+    end
+
     function F.refresh()
         for _, r in ipairs(refreshers) do r() end
     end
@@ -332,8 +345,7 @@ local function buildGeneralPanel(parent, def)
                 data().hideKeybind = c
                 if AB() then AB().applyButtonCfg(key) end
             end,
-            "Hides the keybind label on this bar's buttons. The keys themselves "
-            .. "keep working — only the text is hidden.")
+            "Hides the keybind text on this bar's buttons. The keys still work.")
 
         -- Opt this bar into the keybind-text styling configured on the General tab.
         F.check("Use General settings (keybind text)",
@@ -463,17 +475,11 @@ local function buildPagingPanel(parent, def)
     local isMain = def.paged and true or false
 
     local PAGING_DESC = isMain and
-        ("Replace this bar's built-in stance paging with the choices below. " ..
-         "Left off, a stance or form pages the bar to Bar 6, 7 or 8 — the pages " ..
-         "the game itself puts your stance / form / stealth actions on. Ticked, " ..
-         "only the choices below apply, so leaving them all on \"No paging\" " ..
-         "stops the bar paging entirely.")
-        or ("While in a stance/form, switch this bar to another bar's page. " ..
-            "\"No paging\" keeps this bar's own page in that stance.")
+        ("Replaces this bar's built-in stance paging with the choices below. Off: stances and forms page the bar to Bar 6, 7 or 8, as the game does. On: only the choices below apply (\"No paging\" everywhere stops paging entirely).")
+        or ("In a stance or form, switch this bar to another bar's page. \"No paging\" keeps this bar's own page.")
 
     local STANCE_DESC = isMain and
-        ("While in this stance/form, switch this bar to another bar's page. " ..
-         "Only used while \"Override stance paging\" is ticked.")
+        ("In this stance or form, switch this bar to another bar's page. Only used while \"Override stance paging\" is ticked.")
         or PAGING_DESC
 
     -- "Page N" means "switch to Action Bar N's page". Our bars don't own pages in
@@ -501,13 +507,7 @@ local function buildPagingPanel(parent, def)
                 data().pageSwap = c
                 if AB() then AB().applyPaging(key) end
             end,
-            "Lets the \"Next Action Bar\" and \"Previous Action Bar\" keys " ..
-            "(Escape → Key Bindings → Action Bar) swap this bar between the page " ..
-            "it is showing and the swap page below, then back again. Either key " ..
-            "does the same swap. It stays swapped until you press again — " ..
-            "changing stance while swapped changes the page you come back to, " ..
-            "not the page you are on. A vehicle bar still takes over while it " ..
-            "is up.")
+            "The \"Next/Previous Action Bar\" keys (Key Bindings > Action Bar) swap this bar between its current page and the swap page below. It stays swapped until you press again. A vehicle bar still takes over while active.")
 
         F.dropdown("Swap to", pageOptions,
             function()
@@ -520,9 +520,7 @@ local function buildPagingPanel(parent, def)
             end,
             function(v) data().swapPage = v end,
             function() if AB() then AB().applyPaging(key) end end,
-            "The page the two keys above swap this bar to. Bar 9 by default — its " ..
-            "page is one of the two no Blizzard keybind owns, so nothing else " ..
-            "claims those slots.")
+            "The page the keys above swap to. Bar 9 by default, since no Blizzard keybind uses its page.")
     end
 
     -- Main bar: overrides the built-in paging with the per-stance choices below.
@@ -623,14 +621,9 @@ local function buildGlobalPanel(parent)
     F.check("Use Blizzard's action bar keybinds",
         function() return AB() and AB().getBlizzBindings() end,
         function(c) if AB() then AB().setBlizzBindings(c) end end,
-        "Bars 1-5 match Blizzard's Action Bars 1-5 (same abilities and keys), so " ..
-        "the keybinds you set in Escape → Key Bindings → Action Bar drive them " ..
-        "directly — no re-binding when switching over. Every bar can also be bound " ..
-        "individually under \"Driev's ActionBars\" in that same panel, or with " ..
-        "Keybind Mode above.")
+        "Bars 1-5 use Blizzard's Action Bar 1-5 keybinds (Key Bindings > Action Bar), so no re-binding is needed. Every bar can also be bound under \"Driev's ActionBars\" in that panel, or with Keybind Mode above.")
 
-    F.text("Keybind (hotkey) text styling. Turn it on per bar with each bar's " ..
-           "\"Use General settings\" checkbox (in that bar's General tab).")
+    F.header("General Keybind Font Style - Can be changed individually per bar")
 
     -- The shared font block: face, size, outline, colour, offsets from the
     -- button's top-right corner, and drop shadow — the same nine controls, in the
@@ -667,8 +660,7 @@ local function buildBlizzardArtPanel(parent)
     F.check("Show Blizzard button art",
         function() return AB() and AB().getBlizzardArt() end,
         function(c) if AB() then AB().setBlizzardArt(c) end end,
-        "Restores Blizzard's decorative border / slot art on the Stance and Pet " ..
-        "buttons. Off by default for a clean look.")
+        "Restores Blizzard's border and slot art on the Stance and Pet buttons.")
 
     shell:SetScript("OnShow", F.refresh)
     return shell

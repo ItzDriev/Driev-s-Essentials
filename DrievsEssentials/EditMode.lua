@@ -252,5 +252,7 @@ frame:SetScript("OnEvent", function(_, event)
 end)
 
 addon.RegisterSlash("Edit Mode", {
-    { "/driev editmode", "switch to your saved Edit Mode layout now" },
+    { "/driev editmode", "switch to your saved Edit Mode layout now",
+      changes = { "Blizzard's active Edit Mode layout" },
+      note    = "Switches to the one picked in Extras > Edit Mode > Layout. The game keeps the switch." },
 })

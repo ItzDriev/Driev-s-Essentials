@@ -75,11 +75,14 @@ local function newForm(panel, key)
     function form.start(anchor) last = anchor end
     function form.last() return last end
 
-    function form.header(text)
+    -- `desc` becomes an (i) beside the heading, never text under it.
+    function form.header(text, desc)
         local fs = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
         fs:SetText(text)
         UI.tint(fs, C.red)
-        return place(fs, -22)
+        local placed = place(fs, -22)
+        UI.infoIcon(fs, desc)
+        return placed
     end
 
     -- `onChange` replaces the default re-layout, for the few toggles that need
@@ -150,7 +153,7 @@ local function newForm(panel, key)
             function() return addon.MediaList("statusbar", { fallback = "Blizzard" }) end,
             function(name) d()[field] = name; apply() end,
             { preview = "statusbar", tipTitle = "Bar texture",
-              tipBody = "Any bar texture registered with LibSharedMedia by this or another addon." })
+              tipBody = "Any bar texture registered with LibSharedMedia." })
         dd:SetPoint("LEFT", r.lbl, "RIGHT", 10, 0)
         onRefresh(function() dd:setValue(value(field) or "Blizzard") end)
         return r
@@ -205,19 +208,14 @@ local function buildBarPanel(parent, spec)
     header:SetText(spec.title)
     UI.tint(header, C.red)
 
-    local desc = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    desc:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -4)
-    desc:SetWidth(420)
-    desc:SetJustifyH("LEFT")
-    desc:SetText(spec.desc)
-    UI.tint(desc, C.textGrey)
+    UI.infoIcon(header, spec.desc)
 
-    -- A live readout some pages carry under the description. Re-read once a
+    -- A live readout some pages carry under the heading. Re-read once a
     -- second while the page is open, so it can be watched settling.
-    local above = desc
+    local above = header
     if spec.status then
         local status = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        status:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", 0, -4)
+        status:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -4)
         status:SetText(spec.status())
         UI.tint(status, C.textDim)
         local elapsed = 0
@@ -249,17 +247,15 @@ local function buildBarPanel(parent, spec)
         UI.EnterMoveMode({ addon.Ticks.movable(key) })
     end)
     attachTooltip(moveBtn, "Move",
-        "Drag the bar into place, or click it for exact X/Y. In the full Edit Mode, "
-            .. "dragging one bar onto the other snaps them exactly on top of each other.")
+        "Drag the bar into place, or click it for exact X/Y. In Edit Mode, dragging one bar onto the other stacks them exactly.")
 
     local secs = addon.Ticks.previewSeconds
     local previewBtn = flatButton(panel, "Preview (" .. secs .. "s)", 110, 22)
     previewBtn:SetPoint("LEFT", moveBtn, "RIGHT", 8, 0)
     previewBtn:SetScript("OnClick", function() addon.Ticks.preview() end)
     attachTooltip(previewBtn, "Preview",
-        { ("Runs every enabled bar on a pretend loop for %d seconds, at its in-combat "
-            .. "opacity, so the look can be judged without casting anything."):format(secs),
-          "A bar has to be enabled to show up. Clicking again restarts the timer." })
+        { ("Runs every enabled bar on a loop for %d seconds so you can judge the look without casting."):format(secs),
+          "Only enabled bars show. Clicking again restarts the timer." })
     form.start(moveBtn)
 
     form.header("Visibility")
@@ -281,8 +277,7 @@ local function buildBarPanel(parent, spec)
 
     form.header("Background")
     form.color("Color:", "bgColor",
-        "Behind the fill, showing through its empty part. Set the opacity to 0 to "
-            .. "lay the bar over a mana bar.")
+        "Shows through the empty part of the bar. Set opacity to 0 to lay the bar over a mana bar.")
     form.stepper("Opacity:", "bgOpacity", 0, 100, 5, nil, "%")
 
     form.header("Border")
@@ -294,14 +289,12 @@ local function buildBarPanel(parent, spec)
     form.check("Show spark", "spark", "A marker riding the moving edge of the fill.")
     form.dropdown("Style:", "sparkStyle", SPARK_STYLES,
         { "Cast bar glow: the cast bar's own spark, added onto the bar as light.",
-          "Soft glow: the swing timer's gentler gradient, also added as light. "
-            .. "Bright, but it blends into the fill rather than marking a line.",
+          "Soft glow: a gentle gradient added as light. Bright, but blends into the fill instead of marking a line.",
           "Solid line: a flat opaque block in the color below, for a hard edge." })
     form.stepper("Width:",  "sparkWidth",  1, 64,  1)
-    form.stepper("Height:", "sparkHeight", 1, 100, 1, "Can be taller than the bar, "
-        .. "so the spark sticks out above and below it.")
+    form.stepper("Height:", "sparkHeight", 1, 100, 1, "Can be taller than the bar so the spark sticks out above and below.")
     form.color("Color:", "sparkColor",
-        "Tints the spark. The glow style is added onto the bar, so dark colors barely show.")
+        "Tints the spark. Glow styles are added as light, so dark colors barely show.")
 
     form.header("Text")
     form.check("Show time left", "showText", "Seconds until the current period ends.")
@@ -311,8 +304,7 @@ local function buildBarPanel(parent, spec)
     form.header("Opacity")
     form.stepper("In combat:", "opacity", 0, 100, 5, nil, "%")
     form.stepper("Out of combat:", "opacityOOC", 0, 100, 5,
-        "Lets the bar fade back when you're not fighting. Edit Mode always shows it "
-            .. "at full opacity.", "%")
+        "Fades the bar out of combat. Edit Mode always shows it at full opacity.", "%")
 
     shell:SetScript("OnShow", function()
         noMana:SetText(addon.Ticks.classHasMana() and ""
@@ -328,10 +320,8 @@ local SPECS = {
     {
         key = "fsr", label = "5 Second Rule", width = 110,
         title = "5 Second Rule",
-        desc = "Counts down the five seconds after you spend mana. Spirit "
-            .. "regeneration is switched off until it runs out.",
-        enableDesc = "Starts whenever a cast takes mana, and restarts on every "
-            .. "cast after that.",
+        desc = "Counts down the five seconds after you spend mana, while spirit regeneration is off.",
+        enableDesc = "Starts when a cast costs mana and restarts on every cast after that.",
         visibility = function(form)
             form.check("Hide when not running", "hideIdle",
                 "Off: the bar stays up, empty, between casts.")
@@ -340,10 +330,8 @@ local SPECS = {
     {
         key = "tick", label = "Mana Tick", width = 90,
         title = "Mana Tick",
-        desc = "Fills over the two seconds between server ticks, so you can see "
-            .. "the next one coming. It locks on at the first mana regen it sees.",
-        enableDesc = "Mana comes back in a lump every two seconds rather than "
-            .. "continuously. This shows where in that cycle you are.",
+        desc = "Fills over the two seconds between server mana ticks. Locks on at the first regen tick it sees.",
+        enableDesc = "Mana regenerates in a lump every two seconds. This shows where you are in that cycle.",
         -- The interval isn't quite 2s, so it's measured from the ticks seen;
         -- showing it makes the measuring visible.
         status = function()
@@ -357,8 +345,7 @@ local SPECS = {
             form.check("Hide while mana is full", "hideFull",
                 "Nothing more to gain, so nothing to wait for.")
             form.check("Hide during the 5 second rule", "hideDuringFSR",
-                "Spirit regeneration is off while the rule runs, so the ticks "
-                    .. "bring little mana until it ends.")
+                "Spirit regeneration is off during the rule, so ticks restore little mana until it ends.")
         end,
     },
 }

@@ -607,12 +607,33 @@ local function levelConversationTab(cf, tab)
     end
 end
 
+-- What Blizzard repaints on a tab every time it recolours one: the selected
+-- art (shown/hidden by selection state and tinted with the whisper colour), the
+-- hover art, the new-message glow and the whisper bubble. Hidden on every pass
+-- rather than trusting the one-time strip above, so a whisper tab can never
+-- surface as a stock pink box, whatever order its window was built in.
+local TAB_REPAINTED = {
+    "leftSelectedTexture",  "middleSelectedTexture",  "rightSelectedTexture",
+    "leftHighlightTexture", "middleHighlightTexture", "rightHighlightTexture",
+    "glow", "conversationIcon",
+}
+local function suppressTabArt(tab)
+    for _, field in ipairs(TAB_REPAINTED) do
+        local tex = tab[field]
+        if tex then
+            if tex.SetAlpha then tex:SetAlpha(0) end
+            if tex.Hide then tex:Hide() end
+        end
+    end
+end
+
 local function flattenTab(cf)
     local name = cf:GetName()
     local tab  = name and _G[name .. "Tab"]
     if not tab then return end
     stripTabTextures(tab, name)
     levelConversationTab(cf, tab)
+    suppressTabArt(tab)
     applyTabAppearance(cf)
 end
 
@@ -1344,67 +1365,75 @@ local function hookItemRef()
 end
 
 -- ── Apply ───────────────────────────────────────────────────────────────────
+-- Everything one chat window gets. Split out of refresh() so a window can be
+-- styled the moment it exists (the FCF_SetTemporaryWindowType hook in init),
+-- not only when a later pass happens to walk CHAT_FRAMES.
+local function applyFrame(cf, i)
+    local d  = getData()
+    local on = d.enabled ~= false
+    i = i or cf:GetID()
+
+    if on and d.hideButtons ~= false then
+        hideButtonFrame(cf)
+    end
+    if on and d.noHoverFade ~= false then
+        removeChatFade(cf)
+    end
+    -- Handles both directions itself (the setting is reversible without a
+    -- /reload, unlike the texture stripping above), so it isn't gated here.
+    applyTextFade(cf)
+    if on and d.flatTabs ~= false then
+        flattenTab(cf)
+    end
+    if on and d.freeMovement ~= false then
+        applyFreeMovement(cf)
+    else
+        restoreClamping(cf)
+    end
+
+    if on then
+        applyChatFont(cf)   -- message text
+        applyTabFont(cf)    -- tab name
+    end
+
+    local showCopy = on and d.copyButton ~= false
+    if showCopy then
+        ensureCopyButton(cf):Show()
+    elseif cf.__drievCopyBtn then
+        cf.__drievCopyBtn:Hide()
+    end
+
+    if on and d.scrollBottomButton ~= false then
+        local bottomBtn = ensureScrollBottomButton(cf)
+        anchorScrollBottomButton(cf, bottomBtn, showCopy)
+        bottomBtn:Show()
+    elseif cf.__drievBottomBtn then
+        cf.__drievBottomBtn:Hide()
+    end
+
+    local eb = cf.editBox or _G["ChatFrame" .. i .. "EditBox"]
+    if eb then
+        if on and d.skinEditBox ~= false then
+            killEditBoxTextures(cf)
+        end
+        if on and d.chatHistory ~= false then
+            forceArrowKeys(eb)
+        end
+        styleEditBox(eb)
+    end
+end
+
 local function refresh()
     if not isReady() then return end
     local d = getData()
-    local on = d.enabled ~= false
 
-    if on and d.hideButtons ~= false then
+    if d.enabled ~= false and d.hideButtons ~= false then
         hideSharedButtons()
     end
     applySticky()
     applyChatStyle()
 
-    eachChatFrame(function(cf, i)
-        if on and d.hideButtons ~= false then
-            hideButtonFrame(cf)
-        end
-        if on and d.noHoverFade ~= false then
-            removeChatFade(cf)
-        end
-        -- Handles both directions itself (the setting is reversible without a
-        -- /reload, unlike the texture stripping above), so it isn't gated here.
-        applyTextFade(cf)
-        if on and d.flatTabs ~= false then
-            flattenTab(cf)
-        end
-        if on and d.freeMovement ~= false then
-            applyFreeMovement(cf)
-        else
-            restoreClamping(cf)
-        end
-
-        if on then
-            applyChatFont(cf)   -- message text
-            applyTabFont(cf)    -- tab name
-        end
-
-        local showCopy = on and d.copyButton ~= false
-        if showCopy then
-            ensureCopyButton(cf):Show()
-        elseif cf.__drievCopyBtn then
-            cf.__drievCopyBtn:Hide()
-        end
-
-        if on and d.scrollBottomButton ~= false then
-            local bottomBtn = ensureScrollBottomButton(cf)
-            anchorScrollBottomButton(cf, bottomBtn, showCopy)
-            bottomBtn:Show()
-        elseif cf.__drievBottomBtn then
-            cf.__drievBottomBtn:Hide()
-        end
-
-        local eb = cf.editBox or _G["ChatFrame" .. i .. "EditBox"]
-        if eb then
-            if on and d.skinEditBox ~= false then
-                killEditBoxTextures(cf)
-            end
-            if on and d.chatHistory ~= false then
-                forceArrowKeys(eb)
-            end
-            styleEditBox(eb)
-        end
-    end)
+    eachChatFrame(applyFrame)
 
     -- Last: the loop above can restyle tabs and re-anchor frames, both of which
     -- move what the filter bar hangs off.
@@ -1513,13 +1542,35 @@ local function init()
     if FCFTab_UpdateAlpha then
         hooksecurefunc("FCFTab_UpdateAlpha", reassertTabs)
     end
+    -- This is also where Blizzard re-shows and re-tints a tab's selected art (the
+    -- pink box a whisper tab wears), so that one tab's art goes again right here.
     if FCFTab_UpdateColors then
-        hooksecurefunc("FCFTab_UpdateColors", reassertTabs)
+        hooksecurefunc("FCFTab_UpdateColors", function(tab)
+            if tab and isReady() then
+                local d = getData()
+                if d.enabled ~= false and d.flatTabs ~= false then
+                    suppressTabArt(tab)
+                end
+            end
+            reassertTabs()
+        end)
     end
     -- Switching tabs changes which one counts as selected, and therefore which
     -- colour each should be wearing.
     if FCF_SelectDockFrame then
         hooksecurefunc("FCF_SelectDockFrame", reassertTabs)
+    end
+    -- A whisper window ("New Whispers: New Tab"). Blizzard builds or recycles
+    -- one in FCF_OpenTemporaryWindow and hands the frame to this function every
+    -- time, so it's styled directly rather than waiting for a pass over
+    -- CHAT_FRAMES to find it. It runs again when a recycled window is re-pointed
+    -- at a new whisperer, which is exactly when it needs re-asserting.
+    if FCF_SetTemporaryWindowType then
+        hooksecurefunc("FCF_SetTemporaryWindowType", function(cf)
+            if not (cf and isReady()) then return end
+            hookFrame(cf, cf:GetID())
+            applyFrame(cf, cf:GetID())
+        end)
     end
     -- Newly created windows start with Blizzard's defaults and need the same
     -- treatment, including their own AddMessage replacement.

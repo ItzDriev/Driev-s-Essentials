@@ -384,6 +384,85 @@ local function attachTooltip(widget, title, body)
     widget:HookScript("OnLeave", function() GameTooltip:Hide() end)
 end
 
+-- ── Info icon ────────────────────────────────────────────────────────────────
+-- A small (i) beside a section heading: hover it for what the section does. This
+-- is where a section's explanation goes, never grey text under the heading.
+-- `body` is a string or a list of paragraphs; an empty one makes no icon, so
+-- header helpers can pass an optional desc straight through. The heading's rule
+-- (addSectionRule) starts after the icon rather than counting it as a neighbour.
+local INFO_BADGE_TEX = "Interface\\AddOns\\DrievsEssentials\\Textures\\InfoBadge"
+local INFO_GLYPH_TEX = "Interface\\AddOns\\DrievsEssentials\\Textures\\InfoGlyph"
+
+local function infoIcon(heading, body)
+    if not heading then return end
+    local lines = type(body) == "table" and body or { body }
+    local hasBody = false
+    for _, para in ipairs(lines) do
+        if para and para ~= "" then hasBody = true; break end
+    end
+    if not hasBody then return end
+
+    -- A round accent badge with a white "i": the shape everyone reads as "info".
+    -- Both are white textures tinted here, so a theme change recolours the badge.
+    local btn = CreateFrame("Button", nil, heading:GetParent())
+    btn:SetSize(16, 16)
+    btn:SetHitRectInsets(-3, -3, -3, -3)
+
+    local halo = btn:CreateTexture(nil, "BACKGROUND")
+    halo:SetTexture(INFO_BADGE_TEX)
+    halo:SetSize(24, 24)
+    halo:SetPoint("CENTER")
+    UI.tintTexture(halo, C.red)
+    halo:SetAlpha(0)
+
+    local badge = btn:CreateTexture(nil, "ARTWORK")
+    badge:SetTexture(INFO_BADGE_TEX)
+    badge:SetAllPoints()
+    UI.tintTexture(badge, C.red)
+    badge:SetAlpha(0.85)
+
+    local glyph = btn:CreateTexture(nil, "OVERLAY")
+    glyph:SetTexture(INFO_GLYPH_TEX)
+    glyph:SetAllPoints()
+    glyph:SetVertexColor(1, 1, 1)
+    heading.deInfo = btn
+
+    -- Pinned to where the text ends, not to the heading's right edge, so it sits
+    -- right after the words even on a fixed-width heading.
+    local function place()
+        btn:ClearAllPoints()
+        btn:SetPoint("LEFT", heading, "LEFT", (heading:GetStringWidth() or 0) + 8, 0)
+        local t = heading:GetText()
+        btn:SetShown(heading:IsShown() and t ~= nil and t ~= "")
+    end
+    hooksecurefunc(heading, "SetText", place)
+    hooksecurefunc(heading, "Show", place)
+    hooksecurefunc(heading, "Hide", place)
+    hooksecurefunc(heading, "SetShown", place)
+    place()
+
+    btn:SetScript("OnEnter", function(self)
+        badge:SetAlpha(1)
+        halo:SetAlpha(0.35)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine(heading:GetText() or "", 1, 1, 1)
+        for _, para in ipairs(lines) do
+            if para and para ~= "" then
+                GameTooltip:AddLine(" ")
+                GameTooltip:AddLine(para, 0.75, 0.75, 0.75, true)
+            end
+        end
+        GameTooltip:Show()
+    end)
+    btn:SetScript("OnLeave", function()
+        badge:SetAlpha(0.85)
+        halo:SetAlpha(0)
+        GameTooltip:Hide()
+    end)
+    return btn
+end
+UI.infoIcon = infoIcon
+
 -- ── Tabs ─────────────────────────────────────────────────────────────────────
 -- Tabs are flat: no box while idle, a soft fill under the cursor, and the active
 -- one marked by a thin accent indicator — along the bottom for a horizontal tab,
@@ -876,7 +955,11 @@ local function addSectionRule(heading)
     local rule = host:CreateTexture(nil, "BORDER")
     rule:SetTexture(WHITE)
     rule:SetHeight(1)
-    rule:SetPoint("LEFT", heading, "RIGHT", 10, -1)
+    if heading.deInfo then
+        rule:SetPoint("LEFT", heading.deInfo, "RIGHT", 8, -1)
+    else
+        rule:SetPoint("LEFT", heading, "RIGHT", 10, -1)
+    end
     rule:SetPoint("RIGHT", host, "RIGHT", -16, 0)
     UI.tintTexture(rule, C.tabBorder)
 
@@ -1154,13 +1237,51 @@ local function buildRaidSettingsPanel(parent)
     header:SetText("Raid Settings")
     UI.tint(header, C.red)
 
-    local desc = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    desc:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -4)
-    desc:SetText("Applied automatically when entering a raid instance and reverted on leaving.")
-    UI.tint(desc, C.textGrey)
+    UI.infoIcon(header, "Applied when you enter a raid instance and reverted when you leave.")
+
+    -- ── Class filter ────────────────────────────────────────────────────────
+    -- Gates the whole page: a class left out behaves as if the master were off.
+    local classFilterCheck = createCheckbox(panel, "Class Filter", 260,
+        "Only apply this page's settings on the classes ticked below.")
+    classFilterCheck:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -14)
+
+    local CLASS_COL_W, CLASS_ROW_H, CLASS_PER_COL = 110, 24, 3
+    local classGrid = CreateFrame("Frame", nil, panel)
+    classGrid:SetSize(CLASS_COL_W * 3, CLASS_ROW_H * CLASS_PER_COL - 4)
+    classGrid:SetPoint("TOPLEFT", classFilterCheck, "BOTTOMLEFT", 16, -8)
+
+    local function paintClassGrid()
+        classGrid:SetAlpha(raidData().classFilter and 1 or 0.45)
+    end
+
+    local classCBs = {}
+    for i, class in ipairs(addon.CLASSES or {}) do
+        local token = class.token
+        local cb = createCheckbox(classGrid, class.label, CLASS_COL_W - 10,
+            ("Apply raid settings on %s characters while the class filter is on.")
+                :format(class.label))
+        cb:SetPoint("TOPLEFT", classGrid, "TOPLEFT",
+            math.floor((i - 1) / CLASS_PER_COL) * CLASS_COL_W,
+            -((i - 1) % CLASS_PER_COL) * CLASS_ROW_H)
+        local cc = RAID_CLASS_COLORS and RAID_CLASS_COLORS[token]
+        if cc then cb.text:SetTextColor(cc.r, cc.g, cc.b) end
+        cb.OnChange = function(_, checked)
+            local d = raidData()
+            d.classes = d.classes or {}
+            d.classes[token] = checked
+            if addon.Raid then addon.Raid.refresh() end
+        end
+        classCBs[token] = cb
+    end
+
+    classFilterCheck.OnChange = function(_, checked)
+        raidData().classFilter = checked
+        paintClassGrid()
+        if addon.Raid then addon.Raid.refresh() end
+    end
 
     local enableCheck = createCheckbox(panel, "Enable Raid Settings", 260)
-    enableCheck:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", 0, -14)
+    enableCheck:SetPoint("TOPLEFT", classGrid, "BOTTOMLEFT", -16, -18)
     enableCheck.OnChange = function(_, checked)
         raidData().enabled = checked
         if addon.Raid then addon.Raid.refresh() end
@@ -1182,15 +1303,61 @@ local function buildRaidSettingsPanel(parent)
     end
 
     local interactRaidCheck = createCheckbox(panel, "Disable Interact Key in Raid", 260,
-        "Turns off the interact key while in a raid, and restores whatever it was set to on leaving.")
+        "Turns off the interact key in raids and restores it when you leave.")
     interactRaidCheck:SetPoint("TOPLEFT", bubblesCheck, "BOTTOMLEFT", 0, -18)
     interactRaidCheck.OnChange = function(_, checked)
         raidData().disableInteractKey = checked
         if addon.Raid then addon.Raid.refresh() end
     end
 
+    -- ── Camera distance ─────────────────────────────────────────────────────
+    local function cameraData()
+        local d = raidData()
+        d.camera = d.camera or {}
+        return d.camera
+    end
+    local CAM_MIN = addon.Raid and addon.Raid.CAMERA_MIN or 1.0
+    local CAM_MAX = addon.Raid and addon.Raid.CAMERA_MAX or 4.0
+
+    local cameraCheck = createCheckbox(panel, "Dynamic Camera Distance", 260,
+        { "Sets your max camera distance to one value inside raids and another everywhere else.",
+          "Turning it off restores your own setting. The game menu stops at 2.0; up to 4.0 works here." })
+    cameraCheck:SetPoint("TOPLEFT", interactRaidCheck, "BOTTOMLEFT", 0, -18)
+    cameraCheck.OnChange = function(_, checked)
+        cameraData().enabled = checked
+        if addon.Raid then addon.Raid.refresh() end
+    end
+
+    local function cameraRow(anchor, labelText, key, fallback, desc)
+        local row = CreateFrame("Frame", nil, panel)
+        row:SetSize(260, 22)
+        row:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -8)
+        local lbl = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        lbl:SetPoint("LEFT", row, "LEFT", 20, 0)
+        lbl:SetWidth(100); lbl:SetJustifyH("LEFT")
+        lbl:SetText(labelText)
+        UI.tint(lbl, C.textWhite)
+        local st = buildStepper(row, {
+            min = CAM_MIN, max = CAM_MAX, step = 0.1, valueWidth = 42,
+            get = function() return tonumber(cameraData()[key]) or fallback end,
+            set = function(v) cameraData()[key] = v end,
+            format = function(v) return ("%.1f"):format(v) end,
+            onChange = function() if addon.Raid then addon.Raid.refresh() end end,
+        })
+        st:SetPoint("LEFT", lbl, "RIGHT", 6, 0)
+        attachTooltip(st,      labelText, desc)
+        attachTooltip(st.plus, labelText, desc)
+        row.stepper = st
+        return row
+    end
+
+    local camRaidRow = cameraRow(cameraCheck, "In raid:", "inRaid", 1.5,
+        "Max camera distance inside a raid instance.")
+    local camOutsideRow = cameraRow(camRaidRow, "Outside raid:", "outside", 4.0,
+        "Max camera distance everywhere else.")
+
     local exceptLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    exceptLabel:SetPoint("TOPLEFT", interactRaidCheck, "BOTTOMLEFT", 0, -22)
+    exceptLabel:SetPoint("TOPLEFT", camOutsideRow, "BOTTOMLEFT", 0, -22)
     exceptLabel:SetText("Exceptions")
     UI.tint(exceptLabel, C.textDim)
 
@@ -1204,8 +1371,7 @@ local function buildRaidSettingsPanel(parent)
     end
 
     local skipAssistCheck = createCheckbox(panel, "Don't Apply as Assistant", 260,
-        "Leaves every raid setting above off while you hold raid assist. "
-        .. "Assist and raid leader are separate ranks, so tick both to cover either.")
+        "Skips every raid setting above while you have raid assist. Assist and leader are separate ranks, so tick both to cover either.")
     skipAssistCheck:SetPoint("TOPLEFT", skipLeaderCheck, "BOTTOMLEFT", 0, -18)
     skipAssistCheck.OnChange = function(_, checked)
         raidData().skipIfAssist = checked
@@ -1227,6 +1393,14 @@ local function buildRaidSettingsPanel(parent)
 
     local function refreshPanel()
         local d = raidData()
+        classFilterCheck:SetChecked(d.classFilter or false)
+        for token, cb in pairs(classCBs) do
+            cb:SetChecked(type(d.classes) == "table" and d.classes[token] == true)
+        end
+        paintClassGrid()
+        cameraCheck:SetChecked(type(d.camera) == "table" and d.camera.enabled or false)
+        camRaidRow.stepper.Refresh()
+        camOutsideRow.stepper.Refresh()
         enableCheck:SetChecked(d.enabled or false)
         namesCheck:SetChecked(d.disableNames or false)
         bubblesCheck:SetChecked(d.disableChatBubbles or false)
@@ -1250,13 +1424,10 @@ local function buildRaidFramesPanel(parent)
     header:SetText("Raid Frame Manager")
     UI.tint(header, C.red)
 
-    local desc = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    desc:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -4)
-    desc:SetText("Reposition and resize the default raid frames. Drag the box to move it, drag its corner to resize.")
-    UI.tint(desc, C.textGrey)
+    UI.infoIcon(header, "Moves and resizes Blizzard's raid frames. Drag the box to move it, drag its corner to resize.")
 
     local enableCB = createCheckbox(panel, "Enable Raid Frame Manager", 280)
-    enableCB:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", 0, -14)
+    enableCB:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -14)
     enableCB.OnChange = function(_, checked)
         raidFramesData().enabled = checked
         if addon.RaidFrames then addon.RaidFrames.applyAll() end
@@ -1678,20 +1849,13 @@ local function buildEditModePanel(parent)
     header:SetText("Edit Mode Layout")
     UI.tint(header, C.red)
 
-    local desc = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    desc:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -4)
-    desc:SetWidth(560); desc:SetJustifyH("LEFT")
-    desc:SetText("Blizzard's preset layout can't be edited and a custom one can't be made the default, "
-        .. "so every new character starts on the preset until you switch by hand. Pick your layout here "
-        .. "and it's selected for you on login. Account-wide — it isn't part of a profile.")
-    UI.tint(desc, C.textGrey)
+    UI.infoIcon(header, "Pick a layout to be automatically applied on every character.")
 
     local EM = addon.EditMode
 
     local enableCB = createCheckbox(panel, "Select Layout on Login", 280,
-        "Switches to the layout below once per session, on login. Switching layouts yourself "
-        .. "afterwards sticks — this won't put it back until the next login.")
-    enableCB:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", 0, -14)
+        "Switches to the layout below once per session, on login. Switching yourself afterwards sticks until the next login.")
+    enableCB:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -14)
     enableCB.OnChange = function(_, checked)
         local d = EM and EM.getData()
         if d then d.enabled = checked end
@@ -1719,9 +1883,7 @@ local function buildEditModePanel(parent)
             editAndApply(function(d) d.layout = name end)
         end,
         { tipTitle = "Edit Mode Layout",
-          tipBody  = "Your saved Edit Mode layouts, as Blizzard's own window lists them. "
-                  .. "Stored by name, so reordering your layouts can't point this at the wrong one. "
-                  .. "Picking one switches to it immediately." })
+          tipBody  = "Your saved Edit Mode layouts. Picking one switches to it immediately." })
     layoutDD:SetPoint("LEFT", pickLbl, "RIGHT", 8, 0)
 
     local applyBtn = flatButton(panel, "Apply Now", 100, 22)
@@ -1776,11 +1938,7 @@ local function buildEditModePanel(parent)
     classHeader:SetText("Per-Class Overrides")
     UI.tint(classHeader, C.textDim)
 
-    local classDesc = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    classDesc:SetPoint("TOPLEFT", classHeader, "BOTTOMLEFT", 0, -4)
-    classDesc:SetWidth(560); classDesc:SetJustifyH("LEFT")
-    classDesc:SetText("Tick a class to give it a layout of its own — on those characters it wins over the pick above.")
-    UI.tint(classDesc, C.textGrey)
+    UI.infoIcon(classHeader, "This takes priority over the general layout selected above.")
 
     -- Shared column origins, so the header lines up with every row below it.
     -- COL_DD clears the width of the word "Override", not just of the 14px tick
@@ -1789,7 +1947,7 @@ local function buildEditModePanel(parent)
 
     local colHead = CreateFrame("Frame", nil, panel)
     colHead:SetSize(ROW_W, 14)
-    colHead:SetPoint("TOPLEFT", classDesc, "BOTTOMLEFT", 0, -12)
+    colHead:SetPoint("TOPLEFT", classHeader, "BOTTOMLEFT", 0, -12)
     for _, col in ipairs({ { "Class", 0 }, { "Override", COL_CHECK }, { "Layout", COL_DD } }) do
         local fs = colHead:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
         fs:SetPoint("LEFT", colHead, "LEFT", col[2], 0)
@@ -1824,7 +1982,7 @@ local function buildEditModePanel(parent)
         -- No label on the tick — the class name is the row's label, and a second
         -- copy of it would overflow into the dropdown's column.
         local cb = createCheckbox(row, "", 18,
-            ("Use a layout of its own on %s characters, instead of the one picked above.")
+            ("Give %s characters their own layout instead of the one picked above.")
                 :format(class.label))
         cb:SetPoint("LEFT", row, "LEFT", COL_CHECK, 0)
 
@@ -1837,8 +1995,7 @@ local function buildEditModePanel(parent)
                 end)
             end,
             { tipTitle = class.label .. " layout",
-              tipBody  = "Only used while the Override tick on this row is on. "
-                      .. "Picking one switches to it immediately if you're on this class." })
+              tipBody  = "Used while this row's Override is ticked. Switches immediately if you're on this class." })
         dd:SetPoint("LEFT", row, "LEFT", COL_DD, 0)
 
         local entry = { token = token, frame = row, cb = cb, dd = dd }
@@ -1907,9 +2064,7 @@ local function buildExtrasGeneralPanel(parent)
     UI.tint(header, C.red)
 
     local errorsCheck = createCheckbox(panel, "Hide Error Text", 260,
-        { "Never shows the red error text in the middle of the screen (\"Not enough rage\", "
-            .. "\"Spell is not ready yet\", ...) — the same as /run UIErrorsFrame:Hide(), "
-            .. "but kept hidden through relogs and anything that tries to show it again.",
+        { "Hides the red error text in the middle of the screen (\"Not enough rage\", \"Spell is not ready yet\", ...) and keeps it hidden through relogs.",
           "The yellow quest-progress text uses the same frame, so it is hidden too." })
     errorsCheck:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -14)
     errorsCheck.OnChange = function(_, checked)
@@ -1926,7 +2081,7 @@ local function buildExtrasGeneralPanel(parent)
     UI.tint(interactLabel, C.textDim)
 
     local felwoodCheck = createCheckbox(panel, "Enable Interact Key in Felwood", 260,
-        "Turns on the interact key while in Felwood, and restores whatever it was set to on leaving the zone.")
+        "Turns on the interact key in Felwood and restores it when you leave.")
     felwoodCheck:SetPoint("TOPLEFT", interactLabel, "BOTTOMLEFT", 0, -6)
     felwoodCheck.OnChange = function(_, checked)
         raidData().enableInteractInFelwood = checked
@@ -1934,8 +2089,8 @@ local function buildExtrasGeneralPanel(parent)
     end
 
     local elsewhereCheck = createCheckbox(panel, "Disable Interact Key Outside Felwood", 260,
-        { "Turns off the interact key everywhere except Felwood. Unticking it restores whatever it was set to before.",
-          "Inside Felwood the key is left as you have it, unless the Felwood option above is ticked." })
+        { "Turns off the interact key everywhere except Felwood. Unticking restores your previous setting.",
+          "Inside Felwood the key stays as you have it, unless the Felwood option above is ticked." })
     elsewhereCheck:SetPoint("TOPLEFT", felwoodCheck, "BOTTOMLEFT", 0, -18)
     elsewhereCheck.OnChange = function(_, checked)
         raidData().disableInteractElsewhere = checked
@@ -2106,7 +2261,7 @@ local function buildFontOptions(parent, opts)
         opts.sizeMax or Font.SIZE_MAX,
         def.size or Font.DEFAULTS.size,
         opts.autoSize
-            and "Height of the text. \"Auto\" (below the lowest size) leaves whatever size the element already had."
+            and "Text height. \"Auto\" keeps the element's existing size."
             or  "Height of the text.")
 
     -- 3. Outline
@@ -2116,8 +2271,7 @@ local function buildFontOptions(parent, opts)
         local dd = createDropdown(row, controlW, Font.OUTLINES,
             function() return get() or def.outline or "OUTLINE" end,
             set, opts.onChange, "Outline",
-            "Border drawn around each letter, which is what keeps small text "
-                .. "readable over a bright texture or the game world.")
+            "Outline around each letter; keeps small text readable over bright backgrounds.")
         dd:SetPoint("LEFT", row.lbl, "RIGHT", 10, 0)
         refreshers[#refreshers + 1] = dd.Refresh
     end
@@ -2127,8 +2281,7 @@ local function buildFontOptions(parent, opts)
     -- and the swatch still holds the colour you left it on for next time.
     if not skip.color then
         local desc = opts.colorDesc
-            or "Paints the text this colour. Left unticked it keeps whatever "
-                .. "colour it already had."
+            or "Paints the text this colour. Unticked, it keeps its existing colour."
         local row = addRow("")
         row.lbl:Hide()   -- the tick box carries the label on this row
 
@@ -2155,9 +2308,9 @@ local function buildFontOptions(parent, opts)
     -- 5/6. X and Y offset
     local OFF = Font.OFFSET_RANGE
     stepperRow("X offset:", "x", -OFF, OFF, def.x or 0,
-        "Nudges the text sideways from where it normally sits. Positive is right.")
+        "Moves the text sideways. Positive is right.")
     stepperRow("Y offset:", "y", -OFF, OFF, def.y or 0,
-        "Nudges the text up or down from where it normally sits. Positive is up.")
+        "Moves the text up or down. Positive is up.")
 
     -- 7. Shadow colour
     if not skip.shadowColor then
@@ -2171,18 +2324,16 @@ local function buildFontOptions(parent, opts)
             opts.onChange, { hover = true })
         sw:SetPoint("LEFT", row.lbl, "RIGHT", 10, 0)
         attachTooltip(sw, "Shadow color",
-            "Only visible once one of the shadow offsets below is non-zero — at no "
-                .. "offset the shadow sits directly behind the text and is drawn as "
-                .. "nothing at all.")
+            "Only visible once a shadow offset below is non-zero.")
         refreshers[#refreshers + 1] = sw.Refresh
     end
 
     -- 8/9. Shadow X and Y
     local SH = Font.SHADOW_RANGE
     stepperRow("Shadow X:", "shadowX", -SH, SH, def.shadowX or 0,
-        "How far the drop shadow sits to the side of the text. Zero on both axes means no shadow.")
+        "Horizontal shadow offset. Zero on both axes means no shadow.")
     stepperRow("Shadow Y:", "shadowY", -SH, SH, def.shadowY or 0,
-        "How far the drop shadow sits above or below the text. Zero on both axes means no shadow.")
+        "Vertical shadow offset. Zero on both axes means no shadow.")
 
     function box:Refresh()
         for _, fn in ipairs(refreshers) do fn() end
@@ -2206,7 +2357,7 @@ local function buildGeneralSettingsPanel(parent)
     UI.tint(inputHeader, C.red)
 
     local keyDownCB = createCheckbox(panel, "Use abilities on key down (uncheck for key up)", 360,
-        "Applies to this addon's action bars and trinket buttons. On: abilities fire the instant a key is pressed; off: on release. This is Blizzard's ActionButtonUseKeyDown setting, so it also affects the default action bars.")
+        "On: abilities fire when a key is pressed. Off: when it's released. Applies to this addon's bars, trinket buttons and Blizzard's bars (it's the game's ActionButtonUseKeyDown setting).")
     keyDownCB:SetPoint("TOPLEFT", inputHeader, "BOTTOMLEFT", 0, -10)
     keyDownCB.OnChange = function(self, checked)
         -- SetCVar for this key is blocked in combat; bounce the box back to the
@@ -2321,14 +2472,8 @@ local function buildTooltipPanel(parent)
     ttHeader:SetText("Tooltip")
     UI.tint(ttHeader, C.red)
 
-    local ttDesc = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    ttDesc:SetPoint("TOPLEFT", ttHeader, "BOTTOMLEFT", 0, -4)
-    ttDesc:SetWidth(420); ttDesc:SetJustifyH("LEFT")
-    ttDesc:SetText("Restyles the game tooltip (item/unit/etc.) to match this addon's theme.")
-    UI.tint(ttDesc, C.textGrey)
-
     local ttEnableCB = createCheckbox(panel, "Enable custom tooltip skin", 300)
-    ttEnableCB:SetPoint("TOPLEFT", ttDesc, "BOTTOMLEFT", 0, -10)
+    ttEnableCB:SetPoint("TOPLEFT", ttHeader, "BOTTOMLEFT", 0, -10)
     ttEnableCB.OnChange = function(_, checked)
         getTooltipData().enabled = checked
         if addon.Tooltip then addon.Tooltip.refresh() end
@@ -2379,7 +2524,7 @@ local function buildTooltipPanel(parent)
     end
 
     local ttAnchorCB = createCheckbox(panel, "Use a movable tooltip anchor", 340,
-        "Parks the tooltip on a handle you can drag in Edit Mode. Cursor anchoring wins if both are ticked.")
+        "Puts the tooltip on a handle you can drag in Edit Mode. Cursor anchoring wins if both are ticked.")
     ttAnchorCB:SetPoint("TOPLEFT", ttCursorCB, "BOTTOMLEFT", 0, -6)
     ttAnchorCB.OnChange = function(_, checked)
         getTooltipData().useAnchor = checked
@@ -2406,7 +2551,7 @@ local function buildTooltipPanel(parent)
         function(r, g, b) getTooltipData().borderColor = { r, g, b } end, ttChanged)
     ttBorderSwatch:SetPoint("LEFT", ttBorderLbl, "RIGHT", 6, 0)
     attachTooltip(ttBorderSwatch, "Default border color",
-        "Used whenever there is no class or reaction color to apply — items, spells, objects and the like.")
+        "Used when there's no class or reaction color: items, spells, objects and the like.")
 
     local ttCustomBorderCB = createCheckbox(panel, "Use it for units too, ignoring class colors", 360)
     ttCustomBorderCB:SetPoint("TOPLEFT", ttBorderRow, "BOTTOMLEFT", 0, -10)
@@ -2696,9 +2841,8 @@ local SWATCH_ROWS  = 8    -- per column; UI.paletteOrder fills them top-down
 local SWATCH_ROW_H = 24
 local SWATCH_COL_W = 190
 -- Anchored at a fixed offset from the top rather than chained off the element
--- before it: the hint wraps to two lines, and a chain would let a re-worded or
--- localised one push the grid into the footer.
-local SWATCH_TOP   = 156
+-- before it, so the grid never drifts into the footer.
+local SWATCH_TOP   = 124
 local SWATCH_OPAC  = 36   -- the window-opacity row, between grid and footer
 
 -- Theme buttons: two rows of three, indented past the "Theme:" label.
@@ -2740,18 +2884,15 @@ local function getColorsPopup()
 
     closeButton(panel)
 
-    local hint = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    hint:SetPoint("TOPLEFT", 14, -38)
-    hint:SetWidth(SWATCH_COL_W * 2 - 14); hint:SetJustifyH("LEFT")
-    hint:SetText("Click a swatch to pick a color and its opacity, right-click it for that entry's default. Saved with the active profile.")
-    UI.tint(hint, C.textDim)
+    infoIcon(title, { "Click a swatch to pick a color and opacity. Right-click to reset it.",
+        "Saved with the active profile." })
 
     local swatches = {}
 
     -- Refresh is the panel's rather than the swatch loop's, because a theme moves
     -- the window-opacity readout too.
     local themeLbl = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    themeLbl:SetPoint("TOPLEFT", 14, -78)
+    themeLbl:SetPoint("TOPLEFT", 14, -46)
     themeLbl:SetText("Theme:")
     UI.tint(themeLbl, C.textGrey)
 
@@ -2763,7 +2904,7 @@ local function getColorsPopup()
         local btn = flatButton(panel, theme.name, THEME_BTN_W, THEME_BTN_H, "GameFontNormalSmall")
         btn:SetPoint("TOPLEFT", panel, "TOPLEFT",
             THEME_X + col * (THEME_BTN_W + 5),
-            -74 - row * (THEME_BTN_H + 4))
+            -42 - row * (THEME_BTN_H + 4))
         btn:SetScript("OnClick", function()
             UI.ApplyTheme(theme)
             panel:Refresh()
@@ -3046,51 +3187,69 @@ local function createMainFrame()
     sideEdge:SetPoint("BOTTOMRIGHT", 0, 1)
 
     local badge = CreateFrame("Frame", nil, sidebar, "BackdropTemplate")
-    badge:SetSize(32, 32)
+    badge:SetSize(48, 48)
     badge:SetPoint("TOPLEFT", 14, -14)
     applyBackdrop(badge, 1, C.red, C.tabActiveBdr)
-    local mono = badge:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    mono:SetPoint("CENTER", 1, 0)
-    mono:SetText("DE")
-    UI.tint(mono, C.textWhite)
+    -- Logo art, inset 1px so the badge's border still frames it.
+    local logo = badge:CreateTexture(nil, "ARTWORK")
+    logo:SetPoint("TOPLEFT", 1, -1)
+    logo:SetPoint("BOTTOMRIGHT", -1, 1)
+    logo:SetTexture("Interface\\AddOns\\DrievsEssentials\\Textures\\Logo.tga")
 
     local brandTop = sidebar:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    brandTop:SetPoint("TOPLEFT", badge, "TOPRIGHT", 9, -1)
+    -- Nudged down so the three-line wordmark sits centred against the badge.
+    brandTop:SetPoint("TOPLEFT", badge, "TOPRIGHT", 9, -3)
     brandTop:SetText("Driev's")
     UI.tint(brandTop, C.red)
-
-    local version = sidebar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    version:SetPoint("BOTTOMLEFT", brandTop, "BOTTOMRIGHT", 6, 1)
-    version:SetText("v" .. addon.version)
-    UI.tint(version, C.textDim)
 
     local brandBottom = sidebar:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     brandBottom:SetPoint("TOPLEFT", brandTop, "BOTTOMLEFT", 0, -2)
     brandBottom:SetText("Essentials")
     UI.tint(brandBottom, C.textWhite)
 
+    local version = sidebar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    version:SetPoint("TOPLEFT", brandBottom, "BOTTOMLEFT", 0, -2)
+    version:SetText("v" .. addon.version)
+    UI.tint(version, C.textDim)
+
     local brandRule = hairline(sidebar)
     brandRule:SetHeight(1)
-    brandRule:SetPoint("TOPLEFT", 14, -60)
-    brandRule:SetPoint("TOPRIGHT", -14, -60)
+    brandRule:SetPoint("TOPLEFT", 14, -76)
+    brandRule:SetPoint("TOPRIGHT", -14, -76)
     local brandMark = hairline(sidebar, C.red, "ARTWORK")
     brandMark:SetSize(5, 5)
     brandMark:SetPoint("CENTER", brandRule, "CENTER")
     if brandMark.SetRotation then brandMark:SetRotation(math.pi / 4) end
 
-    -- The nav scrolls on the wheel when a short window can't fit every entry; the
-    -- buttons are laid onto `nav` by UI.GetFrame.
+    -- The nav scrolls when a short window can't fit every entry; the buttons are
+    -- laid onto `nav` by UI.GetFrame. Its scrollbar shows only while there's
+    -- something to scroll to.
     local navScroll = CreateFrame("ScrollFrame", nil, sidebar)
-    navScroll:SetPoint("TOPLEFT", 0, -68)
+    navScroll:SetPoint("TOPLEFT", 0, -84)
     navScroll:SetPoint("BOTTOMRIGHT", -1, 8)
     local nav = CreateFrame("Frame", nil, navScroll)
     nav:SetSize(SIDEBAR_W - 1, 1)
     navScroll:SetScrollChild(nav)
-    navScroll:EnableMouseWheel(true)
+
+    -- Over the nav's own buttons, or an active or hovered entry paints over it.
+    local navTrackHost = CreateFrame("Frame", nil, sidebar)
+    navTrackHost:SetAllPoints(navScroll)
+    navTrackHost:SetFrameLevel(navScroll:GetFrameLevel() + 10)
+    local navTrack, updateNavTrack = attachScrollTrack(navScroll, navTrackHost)
+    local function refreshNavTrack()
+        updateNavTrack()
+        navTrack:SetShown(navScroll:GetVerticalScrollRange() > 0)
+    end
+    -- attachScrollTrack's wheel handler shows the track; re-hide it when the
+    -- nav fits.
+    local navWheel = navScroll:GetScript("OnMouseWheel")
     navScroll:SetScript("OnMouseWheel", function(self, delta)
-        local maxScroll = math.max(0, nav:GetHeight() - self:GetHeight())
-        self:SetVerticalScroll(math.max(0, math.min(self:GetVerticalScroll() - delta * 30, maxScroll)))
+        navWheel(self, delta)
+        refreshNavTrack()
     end)
+    navScroll:SetScript("OnSizeChanged", refreshNavTrack)
+    nav:SetScript("OnSizeChanged", refreshNavTrack)
+    navTrack:Hide()
 
     -- ── Footer: hint, Reload UI, Close ─────────────────────────────────────
     local footer = CreateFrame("Frame", nil, f, "BackdropTemplate")
@@ -3204,6 +3363,7 @@ local function createMainFrame()
     f.sidebar   = sidebar
     f.nav       = nav
     f.navScroll = navScroll
+    f.refreshNavTrack = refreshNavTrack
     f.content   = content
     f.tabs      = {}
     f.panels    = {}
@@ -3214,7 +3374,7 @@ local function createMainFrame()
     function f:SetHeading(key)
         local def = self.tabDefs[key]
         title:SetText(def and (def.label or def.key) or "")
-        subtitle:SetText(def and def.desc or "")
+        subtitle:SetText(def and UI.TabPackageLine(def) or "")
         headAccent:SetWidth(math.max(1, title:GetStringWidth() or 1))
         fitSubtitle()
     end
@@ -3288,7 +3448,7 @@ local function buildAppearancePanel(parent)
     colorsBtn:SetPoint("TOPLEFT", colorsHeader, "BOTTOMLEFT", 0, -12)
     colorsBtn:SetScript("OnClick", UI.ToggleColorsPopup)
     attachTooltip(colorsBtn, "Color editor",
-        "Themes, accent presets, every palette colour and the window opacity. It opens beside this window so you can watch the change land.")
+        "Themes, accents, palette colours and window opacity. Opens beside this window so you can see changes live.")
 
     f.windowControls = { widthRow, heightRow }
 
@@ -3994,7 +4154,7 @@ end
 local function showImportPopup(onImported)
     showTextPopup({
         title      = "Import Profile",
-        hint       = "Enter a name for the new profile, paste a string exported from Driev's Essentials below, then click Import.",
+        hint       = "Name the new profile, paste an exported string below, then click Import.",
         showName   = true,
         actionText = "Import",
         onAction   = function(name, text)
@@ -4011,7 +4171,7 @@ end
 local function showImportIntoPopup(profileName, onImported)
     showTextPopup({
         title      = "Import Into: " .. profileName,
-        hint       = "Paste a string exported from Driev's Essentials below, then choose which modules to bring in.",
+        hint       = "Paste an exported string below, then choose which modules to bring in.",
         actionText = "Continue",
         onAction   = function(_, text)
             local data, sections, err = addon.ReadProfileString(text)
@@ -4054,15 +4214,11 @@ local function buildProfilesPanel(parent)
     header:SetText("Profiles")
     UI.tint(header, C.red)
 
-    local desc = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    desc:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -4)
-    desc:SetWidth(560); desc:SetJustifyH("LEFT")
-    desc:SetText("Every setting and saved position belongs to a profile. Switch profiles to use a different setup on this character — handy for separate configs per character or class.")
-    UI.tint(desc, C.textGrey)
+    UI.infoIcon(header, "Every setting and saved position belongs to a profile. Switch profiles to use a different setup on this character.")
 
     -- ── Create new profile ────────────────────────────────────────────────
     local newHeader = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    newHeader:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", 0, -20)
+    newHeader:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -20)
     newHeader:SetText("New Profile")
     UI.tint(newHeader, C.red)
 
@@ -4111,16 +4267,12 @@ local function buildProfilesPanel(parent)
     copyHeader:SetText("Copy Profile")
     UI.tint(copyHeader, C.red)
 
-    local copyDesc = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    copyDesc:SetPoint("TOPLEFT", copyHeader, "BOTTOMLEFT", 0, -4)
-    copyDesc:SetWidth(560); copyDesc:SetJustifyH("LEFT")
-    copyDesc:SetText("Overwrite one profile's settings with a copy of another's — either all of it, or just the modules you pick.")
-    UI.tint(copyDesc, C.textGrey)
+    UI.infoIcon(copyHeader, "Overwrites one profile's settings with another's: all of it, or only the modules you pick.")
 
     local copyFrom, copyTo
 
     local fromLbl = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    fromLbl:SetPoint("TOPLEFT", copyDesc, "BOTTOMLEFT", 0, -12)
+    fromLbl:SetPoint("TOPLEFT", copyHeader, "BOTTOMLEFT", 0, -12)
     fromLbl:SetText("From:")
     UI.tint(fromLbl, C.textGrey)
 
@@ -4182,11 +4334,7 @@ local function buildProfilesPanel(parent)
     listHeader:SetText("Existing Profiles")
     UI.tint(listHeader, C.red)
 
-    local listDesc = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    listDesc:SetPoint("TOPLEFT", listHeader, "BOTTOMLEFT", 0, -4)
-    listDesc:SetWidth(560); listDesc:SetJustifyH("LEFT")
-    listDesc:SetText("The one marked active is what this character uses. Export writes a string for the whole profile or just the modules you pick; Import brings modules out of a string into that profile, leaving the rest of it untouched.")
-    UI.tint(listDesc, C.textGrey)
+    UI.infoIcon(listHeader, "Active: the profile this character uses.\nExport: the whole profile or chosen modules, as a string.\nImport: brings modules from a string into that profile; the rest is untouched.")
 
     local rows = {}
     local ROW_W, ROW_H = 540, 26
@@ -4285,7 +4433,7 @@ local function buildProfilesPanel(parent)
             if prevRow then
                 row:SetPoint("TOPLEFT", prevRow, "BOTTOMLEFT", 0, -6)
             else
-                row:SetPoint("TOPLEFT", listDesc, "BOTTOMLEFT", 0, -10)
+                row:SetPoint("TOPLEFT", listHeader, "BOTTOMLEFT", 0, -10)
             end
             row.nameFS:SetText(profName)
 
@@ -4410,6 +4558,32 @@ function UI.RegisterMovableProvider(fn)
     UI.movableProviders[#UI.movableProviders + 1] = fn
 end
 
+-- Which release a page ships in, as the zips bundle them: Item Rack,
+-- Particles, Swing Timer and Trinkets go out with core, so they (and any tab
+-- not listed) show core's line. A tab can also name its own with `package`.
+local TAB_PACKAGE = {
+    actionbars = "DrievsEssentials_ActionBars",
+    chat       = "DrievsEssentials_Chat",
+    frames     = "DrievsEssentials_Frames",
+    gcd        = "DrievsEssentials_GCD",
+    nameplates = "DrievsEssentials_Nameplates",
+}
+local getAddOnMetadata = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+
+-- "Chat · v1.1.1": the module part of that addon's .toc Title (after
+-- "Driev's Essentials - ") and its Version. Core's own title has no module
+-- part, so it reads "Core".
+function UI.TabPackageLine(def)
+    local name = def.package or TAB_PACKAGE[def.key] or addonName
+    local title   = getAddOnMetadata and getAddOnMetadata(name, "Title")
+    local version = getAddOnMetadata and getAddOnMetadata(name, "Version")
+    if name == addonName then version = version or addon.version end
+    title = title and (title:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
+    local label = title and title:match("%s%-%s(.+)$")
+    if not label then label = (name == addonName) and "Core" or title or name end
+    return version and (label .. " \194\183 v" .. version) or label
+end
+
 function UI.RegisterTab(def)
     if not (def and def.key and def.build) then return end
     def.order = def.order or 100
@@ -4524,6 +4698,11 @@ function UI.GetFrame()
         end
     end
     nav:SetHeight(y + 4)
+    -- Layout settles a frame after showing, so the scroll range is read twice.
+    f:HookScript("OnShow", function()
+        f.refreshNavTrack()
+        C_Timer.After(0, f.refreshNavTrack)
+    end)
 
     if firstKey then selectTab(f, firstKey) end
 
@@ -4554,11 +4733,11 @@ end
 --
 --   10 General · 15 Swingtimer · 16 GCD · 20 Particles · 30 Extras · 40 Trinkets
 --   50 Item Rack · 60 Action Bars · 62 Frames · 65 Nameplates · 70 Chat
---   85 Appearance · 90 Profiles
+--   85 Appearance · 90 Profiles · 95 Commands (CommandsUI.lua, under Info)
 --
 -- Spaced out rather than 1..9 so a module can be slipped between two later.
--- `group` picks the sidebar section (UI.navGroups); `desc` is the subtitle the
--- header shows beside the page title.
+-- `group` picks the sidebar section (UI.navGroups). The header subtitle names
+-- the release the page ships in (UI.TabPackageLine); `desc` is no longer shown.
 UI.RegisterTab({ key = "general",   label = "General",   order = 10, group = "core",
     desc = "Input, minimap, time to kill and tooltip", build = buildGeneralTabPanel })
 UI.RegisterTab({ key = "extras",    label = "Extras",    order = 30, group = "core",
@@ -4788,6 +4967,9 @@ function UI.EnterMoveMode(movables)
     end
     UI.activeMovables = movables
 
+    -- Leaving Edit Mode reopens the settings window only if it was open here, so
+    -- entering from the minimap button doesn't pop it up afterwards.
+    UI.reopenAfterMove = UI.frame and UI.frame:IsShown() or false
     if UI.frame then UI.frame:Hide() end
 
     -- Each movable's enterMoveMode() wires up its own OnMouseDown/OnMouseUp, so this
@@ -4982,7 +5164,7 @@ function UI.EnterMoveMode(movables)
         local modHint = modulesPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
         modHint:SetPoint("TOPLEFT", modulesPanel, "TOPLEFT", 4, -2)
         modHint:SetWidth(250); modHint:SetJustifyH("LEFT")
-        modHint:SetText("Untick an element to park it, so you can reach whatever sits underneath it.")
+        modHint:SetText("Untick an element to hide it and reach what's underneath.")
         UI.tint(modHint, C.textGrey)
 
         local modRows = {}
@@ -5075,7 +5257,8 @@ function UI.ExitMoveMode()
     if UI.lockBar then UI.lockBar:Hide() end
     if UI.positionEditor then UI.positionEditor:Hide() end
 
-    UI.GetFrame():Show()
+    if UI.reopenAfterMove then UI.GetFrame():Show() end
+    UI.reopenAfterMove = nil
 end
 
 -- ── Shared widget toolkit ────────────────────────────────────────────────────
@@ -5094,7 +5277,8 @@ UI.widgets = {
     -- backdrops / buttons
     applyBackdrop       = applyBackdrop,
     attachTooltip       = attachTooltip,
-    flatButton          = flatButton,
+    infoIcon            = infoIcon,     -- (i) beside a section heading, hover for its explanation
+    flatButton         = flatButton,
     boxedClose          = boxedClose,
     createTab           = createTab,
     createSideTab       = createSideTab,

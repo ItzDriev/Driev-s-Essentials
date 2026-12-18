@@ -49,6 +49,8 @@ local SEED = {
                 { "Demoralizing Shout", icon = 132366, seen = { 1160, 11556, 23511 } },
                 { "Faerie Fire", icon = 136033, seen = { 9907 } },
                 { "Growl", id = 6795 },
+                -- No `icon`: the seen ranks (1-5) resolve the art, as the world buffs do.
+                { "Mocking Blow", seen = { 694, 7400, 7402, 20559, 20560 } },
                 { "Taunt", icon = 136080, seen = { 355, 29060 } },
             },
         },

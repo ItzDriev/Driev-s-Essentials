@@ -110,11 +110,12 @@ local function fontData(key)
     return addon.Font.Adopt(stData(), key, { font = "name" })
 end
 
-local function sectionHeader(panel, above, dy, text)
+local function sectionHeader(panel, above, dy, text, desc)
     local fs = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     fs:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, dy)
     fs:SetText(text)
     UI.tint(fs, C.red)
+    if desc then UI.infoIcon(fs, desc) end
     return fs
 end
 
@@ -146,8 +147,7 @@ local function buildGeneralPanel(parent)
     UI.tint(header, C.red)
 
     local enableCB = createCheckbox(panel, "Enable swing timer", 280,
-        "Shows a bar per weapon hand, filling from your last swing to the next one. "
-            .. "The offhand bar only appears while an offhand weapon is equipped.")
+        "One bar per weapon hand, filling until your next swing. The offhand bar only shows with an offhand equipped.")
     enableCB:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -12)
     enableCB.OnChange = function(_, checked)
         stData().enabled = checked
@@ -213,8 +213,7 @@ local function buildGeneralPanel(parent)
         set = function(v) stData().spacing = v end,
     })
     attachTooltip(padRow.stepper, "Padding",
-        "Gap between the mainhand and offhand bars. 0 puts them flush against "
-            .. "each other with nothing drawn in between.")
+        "Gap between the mainhand and offhand bars.")
 
     -- ── Appearance ──────────────────────────────────────────────────────────
     local lookHeader = sectionHeader(panel, padRow, -22, "Appearance")
@@ -225,12 +224,10 @@ local function buildGeneralPanel(parent)
             return c[1], c[2], c[3]
         end,
         function(r, g, b) stData().color = { r, g, b } end,
-        "Used by both bars whenever nothing is queued, unless the offhand has "
-            .. "been given a color of its own below.")
+        "Bar color while nothing is queued. Also used by the offhand unless it has its own color.")
 
     local offColorCB = createCheckbox(panel, "Separate offhand color", 300,
-        "Off: both bars share the color above. On: the offhand uses the color "
-            .. "below instead, so the two hands can be told apart at a glance.")
+        "Give the offhand bar its own color.")
     offColorCB:SetPoint("TOPLEFT", barColorRow, "BOTTOMLEFT", 0, -8)
     offColorCB.OnChange = function(_, checked)
         stData().offhandColorEnabled = checked
@@ -243,8 +240,7 @@ local function buildGeneralPanel(parent)
             return c[1], c[2], c[3]
         end,
         function(r, g, b) stData().offhandColor = { r, g, b } end,
-        "The offhand bar's color while nothing is queued. Only used with the "
-            .. "checkbox above ticked.")
+        "Offhand bar color while nothing is queued.")
 
     local texRow = makeRow(panel, offColorRow, -6)
     local texLbl = rowLabel(texRow, "Texture:")
@@ -255,7 +251,7 @@ local function buildGeneralPanel(parent)
             apply()
         end,
         { preview = "statusbar", tipTitle = "Bar texture",
-          tipBody = "Any bar texture registered with LibSharedMedia by this or another addon." })
+          tipBody = "Bar texture (from LibSharedMedia)." })
     texDropdown:SetPoint("LEFT", texLbl, "RIGHT", 10, 0)
 
     local backdropColorRow = colorRow(panel, texRow, -8, "Backdrop color:",
@@ -264,8 +260,7 @@ local function buildGeneralPanel(parent)
             return c[1], c[2], c[3]
         end,
         function(r, g, b) stData().backdropColor = { r, g, b } end,
-        "The fill behind both bars, seen through the empty part of each bar and "
-            .. "through the padding gap between them.")
+        "Fill behind both bars, visible in their empty parts and the gap between them.")
 
     local backdropOpRow = stepperRow(panel, backdropColorRow, -6, "Backdrop opacity:", {
         min = 0, max = 100, step = 5, suffix = "%",
@@ -273,12 +268,10 @@ local function buildGeneralPanel(parent)
         set = function(v) stData().backdropOpacity = v end,
     })
     attachTooltip(backdropOpRow.stepper, "Backdrop opacity",
-        "0 leaves the empty part of each bar fully transparent. This stacks with "
-            .. "the combat opacity settings below rather than replacing them.")
+        "Stacks with the combat opacity settings below.")
 
     local outlineCB = createCheckbox(panel, "Show outline", 300,
-        "A one-pixel border, drawn either around the pair or around each bar — "
-            .. "see the setting below.")
+        "A 1px border around the pair or each bar (see below).")
     outlineCB:SetPoint("TOPLEFT", backdropOpRow, "BOTTOMLEFT", 0, -10)
     outlineCB.OnChange = function(_, checked)
         stData().outline = checked
@@ -295,9 +288,7 @@ local function buildGeneralPanel(parent)
         function(v) stData().outlineMode = v end,
         apply,
         "Outline around",
-        "Together: one border enclosing the pair — top, sides and bottom, with "
-            .. "nothing drawn between the two bars. Separately: every bar gets "
-            .. "its own border, so a line sits between them.")
+        "Together: one border around both bars.\n\nSeparately: a border around each bar.")
     outlineModeDD:SetPoint("LEFT", outlineModeLbl, "RIGHT", 10, 0)
 
     local outlineColorRow = colorRow(panel, outlineModeRow, -6, "Outline color:",
@@ -308,7 +299,7 @@ local function buildGeneralPanel(parent)
         function(r, g, b) stData().outlineColor = { r, g, b } end)
 
     local sparkCB = createCheckbox(panel, "Show spark", 300,
-        "A glow that rides the leading edge of the fill as the swing charges.")
+        "A glow on the leading edge of the fill.")
     sparkCB:SetPoint("TOPLEFT", outlineColorRow, "BOTTOMLEFT", 0, -10)
     sparkCB.OnChange = function(_, checked)
         stData().spark = checked
@@ -325,11 +316,8 @@ local function buildGeneralPanel(parent)
         function(v) stData().sparkStyle = v end,
         apply,
         "Spark style",
-        { "Soft glow: a gradient added onto the bar. It's bright, but it blends "
-            .. "into the fill rather than marking where the edge is.",
-          "Solid flat block: a plain opaque block in the color below, drawn over "
-            .. "the bar instead of through it, so the leading edge reads as a "
-            .. "hard line. Give it a few pixels of width to see it." })
+        { "Soft glow: a bright gradient blended into the fill.",
+          "Solid flat block: an opaque block in the color below, giving a hard edge. Needs a few pixels of width." })
     sparkStyleDD:SetPoint("LEFT", sparkStyleLbl, "RIGHT", 10, 0)
 
     local sparkRow = stepperRow(panel, sparkStyleRow, -6, "Spark width:", {
@@ -344,8 +332,7 @@ local function buildGeneralPanel(parent)
             return c[1], c[2], c[3]
         end,
         function(r, g, b) stData().sparkColor = { r, g, b } end,
-        "Tints the glow riding the leading edge of the fill. It is drawn additively "
-            .. "over the bar, so dark colors barely show and white is the brightest.")
+        "Drawn additively, so dark colors barely show.")
 
     -- ── Opacity ─────────────────────────────────────────────────────────────
     local opacityHeader = sectionHeader(panel, sparkColorRow, -22, "Opacity")
@@ -362,15 +349,13 @@ local function buildGeneralPanel(parent)
         set = function(v) stData().opacityOOC = v end,
     })
     attachTooltip(oocOpRow.stepper, "Out of combat opacity",
-        "Lets the bars fade back when you're not fighting instead of being turned "
-            .. "off. Edit Mode always shows them at full opacity so they stay draggable.")
+        "Fade the bars out of combat instead of hiding them. Edit Mode shows them at full opacity.")
 
     -- ── Queue coloring ──────────────────────────────────────────────────────
     local queueHeader = sectionHeader(panel, oocOpRow, -22, "Queue coloring")
 
     local queueCB = createCheckbox(panel, "Recolor while an ability is queued", 340,
-        "Heroic Strike and Cleave are spent on your next mainhand swing, so while "
-            .. "one is queued the bar takes its color instead of the normal one.")
+        "Color the bar while Heroic Strike or Cleave is queued on your next swing.")
     queueCB:SetPoint("TOPLEFT", queueHeader, "BOTTOMLEFT", 0, -12)
     queueCB.OnChange = function(_, checked)
         stData().queueColors = checked
@@ -388,11 +373,8 @@ local function buildGeneralPanel(parent)
         function(v) stData().queueTarget = v end,
         apply,
         "Recolor",
-        { "Which bars take the queued ability's color. Both: the pair changes "
-            .. "together, since it reads as one element.",
-          "Mainhand only: just the swing the ability is actually spent on. "
-            .. "Offhand only: the mainhand stays on its normal color and the "
-            .. "queue is read off the other bar instead." })
+        { "Which bars take the queued color. Both: the pair changes together.",
+          "Mainhand only: just the bar the ability is spent on. Offhand only: just the offhand bar." })
     queueTargetDD:SetPoint("LEFT", queueTargetLbl, "RIGHT", 10, 0)
 
     local hsRow = colorRow(panel, queueTargetRow, -8, "Heroic Strike:",
@@ -462,8 +444,7 @@ local function buildTextsPanel(parent)
     end
 
     local timerCombatCB = createCheckbox(panel, "Only show the timer in combat", 300,
-        "Hides the countdown out of combat, leaving the bars themselves alone. "
-            .. "Edit Mode always shows it.")
+        "Hide the countdown out of combat. Edit Mode always shows it.")
     timerCombatCB:SetPoint("TOPLEFT", timerCB, "BOTTOMLEFT", 0, -8)
     timerCombatCB.OnChange = function(_, checked)
         stData().timerCombatOnly = checked
@@ -471,8 +452,7 @@ local function buildTextsPanel(parent)
     end
 
     local timerZeroCB = createCheckbox(panel, "Hide the timer at zero", 300,
-        "Blanks the countdown once it reaches 0.0 — while the swing is ready and "
-            .. "there is nothing to count down to.")
+        "Hide the countdown at 0.0 while the swing is ready.")
     timerZeroCB:SetPoint("TOPLEFT", timerCombatCB, "BOTTOMLEFT", 0, -8)
     timerZeroCB.OnChange = function(_, checked)
         stData().timerHideZero = checked
@@ -495,12 +475,8 @@ local function buildTextsPanel(parent)
         if addon.SwingTimer then addon.SwingTimer.previewText() end
     end)
     attachTooltip(previewBtn, "Preview text",
-        { "Forces both strings on for 20 seconds and treats the bars as though "
-            .. "you were in combat, so the font and offset settings can be judged "
-            .. "without going and finding something to hit.",
-          "Overrides the three toggles above and the out-of-combat opacity. "
-            .. "Clicking again restarts the 20 seconds. The swing timer has to be "
-            .. "enabled for there to be anything to preview." })
+        { "Show both texts and combat visuals for 20 seconds to preview font and offset settings.",
+          "Overrides the toggles above and out-of-combat opacity. Click again to restart. Needs the swing timer enabled." })
 
     local timerFontEnd, refreshTimerFont =
         fontSection(panel, previewBtn, "Timer text", "timerFont")
@@ -533,10 +509,8 @@ local function spellName(id)
 end
 
 local RESET_LIST_DESC = {
-    "Casting one of these restarts your swing timer from zero.",
-    "Any other completed cast already resets the swing; this list is for the "
-        .. "instants and item uses that do it too, which the combat log doesn't "
-        .. "announce as a reset.",
+    "Casting one of these restarts your swing timer.",
+    "Cast-time spells reset it already; list instants and item uses here.",
 }
 
 local function buildResetSpellsPanel(parent)
@@ -547,13 +521,7 @@ local function buildResetSpellsPanel(parent)
     header:SetText("Swing reset spells")
     UI.tint(header, C.red)
 
-    -- A FontString has no scripts to hook, so the header's hover help goes on an
-    -- invisible frame laid over it.
-    local hint = CreateFrame("Frame", nil, panel)
-    hint:SetPoint("TOPLEFT",     header, "TOPLEFT",     0, 0)
-    hint:SetPoint("BOTTOMRIGHT", header, "BOTTOMRIGHT", 0, 0)
-    hint:EnableMouse(true)
-    attachTooltip(hint, "Swing reset spells", RESET_LIST_DESC)
+    UI.infoIcon(header, RESET_LIST_DESC)
 
     local addWrap = CreateFrame("Frame", nil, panel, "BackdropTemplate")
     addWrap:SetSize(80, 22)
@@ -570,7 +538,7 @@ local function buildResetSpellsPanel(parent)
     UI.tint(addBox, C.textWhite)
     addWrap:SetScript("OnEnter", function() UI.tintBorder(addWrap, C.red) end)
     addWrap:SetScript("OnLeave", function() UI.tintBorder(addWrap, C.tabBorder) end)
-    attachTooltip(addWrap, "Spell ID", "The numeric ID of the spell or item effect, as shown on Wowhead.")
+    attachTooltip(addWrap, "Spell ID", "The spell or item effect ID, as shown on Wowhead.")
 
     local addBtn      = flatButton(panel, "Add", 60, 22)
     local defaultsBtn = flatButton(panel, "Restore defaults", 130, 22)
@@ -687,12 +655,9 @@ end
 
 -- ── Ranged ───────────────────────────────────────────────────────────────────
 local RANGED_DESC = {
-    "While the bar shrinks in towards the centre, Auto Shot is on cooldown: "
-        .. "move and cast freely.",
-    "Once it reaches the centre it changes color and grows back out: Auto Shot "
-        .. "is winding up. Stand still and don't cast, or the wind-up starts over.",
-    "The zone over the middle is where Multi-Shot would clip the next Auto "
-        .. "Shot. Fire it before the shrinking bar reaches the zone.",
+    "Shrinking: Auto Shot is on cooldown. Move and cast freely.",
+    "Growing: Auto Shot is winding up. Stand still and don't cast.",
+    "Middle zone: Multi-Shot here clips the next Auto Shot.",
 }
 
 local function buildRangedPanel(parent)
@@ -703,17 +668,10 @@ local function buildRangedPanel(parent)
     header:SetText("Ranged")
     UI.tint(header, C.red)
 
-    -- How to read the bar, as hover help on the header; see the reset list.
-    local hint = CreateFrame("Frame", nil, panel)
-    hint:SetPoint("TOPLEFT",     header, "TOPLEFT",     0, 0)
-    hint:SetPoint("BOTTOMRIGHT", header, "BOTTOMRIGHT", 0, 0)
-    hint:EnableMouse(true)
-    attachTooltip(hint, "Reading the Auto Shot bar", RANGED_DESC)
+    UI.infoIcon(header, RANGED_DESC)
 
     local enableCB = createCheckbox(panel, "Enable Auto Shot timer", 280,
-        { "A bar for your Auto Shot, laid out so Multi-Shot can be timed against "
-            .. "it. Hover the Ranged header above for how to read it.",
-          "Hunters only: on any other class it stays hidden whatever this says." })
+        { "Show an Auto Shot bar for timing Multi-Shot.", "Hunters only." })
     enableCB:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -12)
     enableCB.OnChange = function(_, checked)
         rtData().enabled = checked
@@ -749,8 +707,7 @@ local function buildRangedPanel(parent)
             return c[1], c[2], c[3]
         end,
         function(r, g, b) rtData().cooldownColor = { r, g, b } end,
-        "The bar while it shrinks towards the centre: the shot is on cooldown, "
-            .. "so you can move and cast.",
+        "Bar color while shrinking: Auto Shot on cooldown, you can move and cast.",
         applyRanged)
 
     local windupColorRow = colorRow(panel, cooldownColorRow, -6, "Wind-up color:",
@@ -759,9 +716,7 @@ local function buildRangedPanel(parent)
             return c[1], c[2], c[3]
         end,
         function(r, g, b) rtData().windupColor = { r, g, b } end,
-        "The bar while it grows back out from the centre: Auto Shot is winding "
-            .. "up, so stand still. A sliver in the centre means it's ready and "
-            .. "waiting for you to stop moving, finish a cast, or turn Auto Shot on.",
+        "Bar color while growing: Auto Shot winding up, stand still. A sliver in the centre means it's waiting for you to stop moving or casting.",
         applyRanged)
 
     local texRow = makeRow(panel, windupColorRow, -6)
@@ -773,7 +728,7 @@ local function buildRangedPanel(parent)
             applyRanged()
         end,
         { preview = "statusbar", tipTitle = "Bar texture",
-          tipBody = "Any bar texture registered with LibSharedMedia by this or another addon." })
+          tipBody = "Bar texture (from LibSharedMedia)." })
     texDropdown:SetPoint("LEFT", texLbl, "RIGHT", 10, 0)
 
     local backdropColorRow = colorRow(panel, texRow, -8, "Backdrop color:",
@@ -782,7 +737,7 @@ local function buildRangedPanel(parent)
             return c[1], c[2], c[3]
         end,
         function(r, g, b) rtData().backdropColor = { r, g, b } end,
-        "The fill behind the bar, seen on either side of it as it narrows.",
+        "Fill behind the bar, visible as it narrows.",
         applyRanged)
 
     local backdropOpRow = stepperRow(panel, backdropColorRow, -6, "Backdrop opacity:", {
@@ -791,8 +746,7 @@ local function buildRangedPanel(parent)
         set = function(v) rtData().backdropOpacity = v end,
     })
     attachTooltip(backdropOpRow.stepper, "Backdrop opacity",
-        "0 leaves the empty part of the bar fully transparent. This stacks with "
-            .. "the opacity settings below rather than replacing them.")
+        "Stacks with the opacity settings below.")
 
     local outlineCB = createCheckbox(panel, "Show outline", 300,
         "A one-pixel border around the bar.")
@@ -814,12 +768,8 @@ local function buildRangedPanel(parent)
     local multiHeader = sectionHeader(panel, outlineColorRow, -22, "Multi-Shot")
 
     local clipCB = createCheckbox(panel, "Show Multi-Shot clip zone", 300,
-        { "Marks the middle of the bar while the shot is on cooldown. Multi-Shot "
-            .. "has a half-second cast of its own: started once the shrinking bar "
-            .. "is inside the zone, it's still casting when Auto Shot wants to wind "
-            .. "up, and the Auto Shot is pushed back.",
-          "The zone grows with your attack speed, and is a little wider than the "
-            .. "bare cast so latency doesn't catch you out." })
+        { "Marks where a Multi-Shot cast would push back the next Auto Shot. Fire before the shrinking bar enters the zone.",
+          "Scales with attack speed, plus a small latency margin." })
     clipCB:SetPoint("TOPLEFT", multiHeader, "BOTTOMLEFT", 0, -12)
     clipCB.OnChange = function(_, checked)
         rtData().clipZone = checked
@@ -840,12 +790,10 @@ local function buildRangedPanel(parent)
         set = function(v) rtData().clipOpacity = v end,
     })
     attachTooltip(clipOpRow.stepper, "Clip zone opacity",
-        "The zone is drawn over the bar, so below 100% the bar stays readable "
-            .. "underneath it.")
+        "Below 100% the bar shows through the zone.")
 
     local multiTintCB = createCheckbox(panel, "Recolor after Multi-Shot", 300,
-        "For a second after Multi-Shot goes out, the cooldown bar takes the color "
-            .. "below, so you can see at a glance that it went out in time.")
+        "Recolor the cooldown bar for 1 second after a Multi-Shot, to confirm it went out in time.")
     multiTintCB:SetPoint("TOPLEFT", clipOpRow, "BOTTOMLEFT", 0, -10)
     multiTintCB.OnChange = function(_, checked)
         rtData().multiShotTint = checked
@@ -861,9 +809,7 @@ local function buildRangedPanel(parent)
         nil, applyRanged)
 
     local retryCB = createCheckbox(panel, "Show Auto Shot retry delay", 300,
-        "When Auto Shot can't fire (out of range, facing away) the game waits "
-            .. "half a second before it tries again. On: that wait shows as a short "
-            .. "cooldown, instead of the bar sitting in the wind-up.")
+        "When Auto Shot can't fire (out of range, facing away) the game retries after 0.5s. On: show that wait as a short cooldown.")
     retryCB:SetPoint("TOPLEFT", multiColorRow, "BOTTOMLEFT", 0, -10)
     retryCB.OnChange = function(_, checked)
         rtData().retryDelay = checked
@@ -879,8 +825,7 @@ local function buildRangedPanel(parent)
         set = function(v) rtData().opacity = v end,
     })
     attachTooltip(combatOpRow.stepper, "In combat opacity",
-        "Also used while Auto Shot is on, so a pull that opens with a shot has "
-            .. "the bar at full strength straight away.")
+        "Also used while Auto Shot is on.")
 
     local oocOpRow = stepperRow(panel, combatOpRow, -6, "Out of combat:", {
         min = 0, max = 100, step = 5, suffix = "%", onChange = applyRanged,
@@ -888,15 +833,13 @@ local function buildRangedPanel(parent)
         set = function(v) rtData().opacityOOC = v end,
     })
     attachTooltip(oocOpRow.stepper, "Out of combat opacity",
-        "Lets the bar fade back when you're not fighting instead of being turned "
-            .. "off. Edit Mode always shows it at full opacity so it stays draggable.")
+        "Fade the bar out of combat instead of hiding it. Edit Mode shows it at full opacity.")
 
     -- ── Text ────────────────────────────────────────────────────────────────
     local textHeader = sectionHeader(panel, oocOpRow, -22, "Text")
 
     local timerCB = createCheckbox(panel, "Show time until next shot", 300,
-        "Seconds until the Auto Shot fires, counting through both the cooldown "
-            .. "and the wind-up.")
+        "Seconds until Auto Shot fires, including the wind-up.")
     timerCB:SetPoint("TOPLEFT", textHeader, "BOTTOMLEFT", 0, -12)
     timerCB.OnChange = function(_, checked)
         rtData().showTimer = checked
@@ -914,8 +857,7 @@ local function buildRangedPanel(parent)
         function(v) rtData().timerAlign = v end,
         applyRanged,
         "Timer position",
-        "Which end of the bar the countdown sits at. Center puts it over the "
-            .. "Multi-Shot clip zone.")
+        "Countdown position. Center sits over the Multi-Shot clip zone.")
     alignDD:SetPoint("LEFT", alignLbl, "RIGHT", 10, 0)
 
     local _, refreshTimerFont = fontSection(panel, alignRow, "Timer text", nil,

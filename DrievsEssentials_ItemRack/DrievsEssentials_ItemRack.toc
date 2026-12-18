@@ -1,7 +1,7 @@
 ## Interface: 11509
 ## Title: |cfffb2c36Driev's|r |cffffffffEssentials|r - Item Rack
 ## Notes: Equipment sets, character-sheet slot menus and movable item buttons. An ItemRack-compatible gear manager. Requires Driev's Essentials.
-## Version: 1.0.0
+## Version: 2.1.14
 ## Author: Driev
 ## Dependencies: DrievsEssentials
 ## OptionalDeps: Masque
@@ -14,4 +14,6 @@ ItemRackAutoSwap.lua
 ItemRackEvents.lua
 ItemRackButtons.lua
 ItemRackSets.lua
+ItemRackLoadouts.lua
+ItemRackBank.lua
 ItemRackUI.lua

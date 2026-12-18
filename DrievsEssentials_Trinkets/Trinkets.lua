@@ -97,6 +97,59 @@ local function getData()
     return d
 end
 
+-- ── Specific Auto Queue storage ──────────────────────────────────────────────
+-- The Specific Auto Queue tab's settings live in the profile unless this
+-- character ticks "Character specific", which moves them to core's per-character
+-- store as charData.trinketsEnc — same field names, so every reader just swaps
+-- which table it reads. The flag lives in that store too: it's a per-character
+-- choice by definition. Unticking keeps the character's copy for next time.
+local function charEncStore()
+    local c = addon.GetCharData and addon.GetCharData()
+    if not c then return nil end
+    c.trinketsEnc = c.trinketsEnc or {}
+    return c.trinketsEnc
+end
+
+local function encPerChar()
+    local t = charEncStore()
+    return t and t.perChar and true or false
+end
+
+local function getEncData()
+    local t = encPerChar() and charEncStore()
+    if not t then return getData() end
+    t.encounters = t.encounters or {}
+    if t.encQueueDelayEnabled == nil then t.encQueueDelayEnabled = true end
+    t.encQueueDelaySeconds = t.encQueueDelaySeconds or 5.0
+    return t
+end
+
+local function copyTable(src)
+    if type(src) ~= "table" then return src end
+    local out = {}
+    for k, v in pairs(src) do out[k] = copyTable(v) end
+    return out
+end
+
+-- Turning it on for the first time seeds the character's copy from the profile,
+-- so ticking the box never makes an existing setup vanish.
+local function setEncPerChar(on)
+    local t = charEncStore()
+    if not t then return end
+    if on and t.encounters == nil then
+        local d = getData()
+        t.encounters           = copyTable(d.encounters) or {}
+        t.debugEncounters      = d.debugEncounters
+        t.encQueueDelayEnabled = d.encQueueDelayEnabled
+        t.encQueueDelaySeconds = d.encQueueDelaySeconds
+    end
+    t.perChar = on and true or nil
+end
+
+addon.TrinketsEncData      = getEncData
+addon.TrinketsEncPerChar    = encPerChar
+addon.TrinketsSetEncPerChar = setEncPerChar
+
 -- The icon crop for ElvUI's flat look. E.TexCoords would normally hold it, but
 -- it's only filled by E:UpdateTexCoords() inside E:Initialize() — and this build
 -- never initializes on Classic Era 1.15.9, leaving it at identity and every crop
@@ -1201,8 +1254,9 @@ local encGen = 0
 -- it isn't ticked, or it's a Stockades test encounter with Debug switched off.
 local function activeEncounterConfig()
     if not currentEncounterID then return nil end
-    if debugEncounterIDs[currentEncounterID] and not getData().debugEncounters then return nil end
-    local enc = getData().encounters[currentEncounterID]
+    local d = getEncData()
+    if debugEncounterIDs[currentEncounterID] and not d.debugEncounters then return nil end
+    local enc = d.encounters[currentEncounterID]
     if enc and enc.enabled then return enc end
     return nil
 end
@@ -1276,7 +1330,7 @@ local function maybeQueueEncounter(reason)
     -- "combat" is the only trigger with two conditions that can come apart
     -- mid-window, so it's the only one the delay applies to. Holding an HP or
     -- encounter-end trigger back would make it miss the moment it exists to catch.
-    local d = getData()
+    local d = getEncData()
     if trigger == "combat" and d.encQueueDelayEnabled then
         local myGen = encGen
         local myEncounterID = currentEncounterID

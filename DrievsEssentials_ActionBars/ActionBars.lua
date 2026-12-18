@@ -63,7 +63,9 @@ for i = 1, NUM_BARS do
         kind           = "action",
         page           = BAR_PAGE[i],
         paged          = (BAR_PAGE[i] == 1),   -- the Main bar (page 1) follows paging
-        defaultEnabled = (i <= 3),
+        defaultEnabled = (i <= 5),
+        -- Bars 4 and 5 ship as upright columns on the right edge (initialPosition).
+        defaultVertical = (i == 4 or i == 5),
     }
 end
 BARS[#BARS + 1] = { key = "stance", label = "Stance Bar", kind = "stance", defaultEnabled = true }
@@ -141,7 +143,7 @@ local function barDefault(def)
         scale         = def.defaultScale or 1.0,
         padding       = 4,
         alpha         = 1.0,
-        orientation   = "HORIZONTAL", -- HORIZONTAL (fill →, wrap into rows) | VERTICAL (fill ↓, wrap into columns)
+        orientation   = def.defaultVertical and "VERTICAL" or "HORIZONTAL", -- HORIZONTAL (fill →, wrap into rows) | VERTICAL (fill ↓, wrap into columns)
         growthH       = "RIGHT",  -- RIGHT | LEFT
         growthV       = "DOWN",   -- DOWN | UP
         clickThrough  = false,
@@ -806,8 +808,29 @@ local function stripStanceArt(btn)
     end
 end
 
+-- Stand-ins shown while the bar is moved on a character with no forms.
+local STANCE_PREVIEW_ICONS = {
+    "Interface\\Icons\\Ability_Warrior_OffensiveStance",
+    "Interface\\Icons\\Ability_Warrior_DefensiveStance",
+    "Interface\\Icons\\Ability_Racial_Avatar",
+}
+
+local function stancePreviewing(bar)
+    return bar and bar._preview and (GetNumShapeshiftForms() or 0) == 0
+end
+
 local function updateStanceButton(btn)
     local id = btn:GetID()
+    if stancePreviewing(btn._bar) then
+        if btn.icon then
+            btn.icon:SetTexture(STANCE_PREVIEW_ICONS[id])
+            btn.icon:SetVertexColor(1, 1, 1)
+        end
+        if btn.cooldown then CooldownFrame_Set(btn.cooldown, 0, 0, false) end
+        btn:SetChecked(id == 1)
+        stripStanceArt(btn)
+        return
+    end
     local texture, isActive, isCastable = GetShapeshiftFormInfo(id)
     if btn.icon then btn.icon:SetTexture(texture) end
     if btn.cooldown then
@@ -825,6 +848,7 @@ local function createStanceButton(bar, id)
     local name = "DrievStanceButton" .. id
     local btn  = CreateFrame("CheckButton", name, bar.header, "StanceButtonTemplate")
     btn:SetID(id)
+    btn._bar     = bar
     btn.icon     = _G[name .. "Icon"]
     btn.cooldown = _G[name .. "Cooldown"]
 
@@ -848,6 +872,7 @@ end
 -- (Re)builds the ordered visible button list to match the current form count.
 local function updateStanceButtons(bar)
     local n = GetNumShapeshiftForms() or 0
+    if stancePreviewing(bar) then n = #STANCE_PREVIEW_ICONS end
     bar._pool = bar._pool or {}
     for i = #bar._pool + 1, n do
         bar._pool[i] = createStanceButton(bar, i)
@@ -922,7 +947,43 @@ local function stripPetArt(btn)
     if btn.SlotArt        then btn.SlotArt:SetShown(show) end
 end
 
+-- Stand-ins shown while the bar is moved with no pet out, laid out like a real
+-- pet bar: Attack, Follow, Stay, four abilities, then the three stances.
+local PET_PREVIEW_ICONS = {
+    "Interface\\Icons\\Ability_GhoulFrenzy",
+    "Interface\\Icons\\Ability_Tracking",
+    "Interface\\Icons\\Spell_Nature_TimeStop",
+    "Interface\\Icons\\Ability_Racial_Cannibalize",
+    "Interface\\Icons\\Ability_Druid_Rake",
+    "Interface\\Icons\\Ability_Physical_Taunt",
+    "Interface\\Icons\\Ability_Druid_Dash",
+    "Interface\\Icons\\Ability_Racial_BloodRage",
+    "Interface\\Icons\\Ability_Defend",
+    "Interface\\Icons\\Ability_Seal",
+}
+
+local function showPetPreview(btn)
+    if btn.icon then
+        btn.icon:SetTexture(PET_PREVIEW_ICONS[btn.id])
+        btn.icon:SetDesaturated(false)
+        btn.icon:Show()
+    end
+    btn:SetAlpha(1)
+    btn:SetChecked(false)
+    if btn.AutoCastable then btn.AutoCastable:Hide() end
+    if btn.AutoCastShine and AutoCastShine_AutoCastStop then
+        AutoCastShine_AutoCastStop(btn.AutoCastShine)
+    end
+    if btn.cooldown then CooldownFrame_Set(btn.cooldown, 0, 0, false) end
+    stripPetArt(btn)
+end
+
 local function updatePetButton(btn)
+    -- Move mode with no pet: the stand-ins, until a pet is summoned.
+    if btn._bar and btn._bar._preview and not UnitExists("pet") then
+        showPetPreview(btn)
+        return
+    end
     local id = btn.id
     local name, texture, isToken, isActive, autoCastAllowed, autoCastEnabled = GetPetActionInfo(id)
     if btn.icon then
@@ -954,6 +1015,7 @@ local function createPetButton(bar, id)
     local btn  = CreateFrame("CheckButton", name, bar.header, "PetActionButtonTemplate")
     btn:SetID(id)
     btn.id           = id
+    btn._bar         = bar
     -- The template exposes these as parentKeys, but fall back to global names in
     -- case a future client changes that.
     btn.icon         = btn.icon         or _G[name .. "Icon"]
@@ -1238,6 +1300,10 @@ end
 -- bar's top edge above screen bottom.
 local DEFAULT_STACK_Y = { bar1 = 50, bar2 = 90, bar3 = 130 }
 
+-- How far above the screen's centre the right-edge columns' top edges sit,
+-- taken from the reference layout these defaults were built from.
+local RIGHT_COLUMN_TOP = { bar4 = 252.5230, bar5 = 253.0197 }
+
 -- Full screen width expressed in the bar's own (scaled) coordinate units — the
 -- space its px offset is measured in. Matches the drag-to-centre snap math.
 local function localScreenWidth(bar)
@@ -1259,6 +1325,22 @@ local function initialPosition(bar)
         -- Centre horizontally, then sit at the configured height from the bottom.
         d.px = localScreenWidth(bar) / 2 - bar.header:GetWidth() / 2
         d.py = stackY
+        return
+    end
+
+    -- Bars 4 and 5: upright columns down the right edge, Bar 4 outermost and
+    -- Bar 5 just inside it. BARS order places Bar 4 first. Their top edges sit a
+    -- fixed height above the screen's centre (RIGHT_COLUMN_TOP).
+    if key == "bar4" or key == "bar5" then
+        local margin, gap = 4, 4
+        local scale = bar.header:GetScale()
+        if scale == 0 or scale == nil then scale = 1 end
+        local right = localScreenWidth(bar) - margin
+        if key == "bar5" then
+            right = (getData("bar4").px or (right - DEFAULT_SIZE)) - gap
+        end
+        d.px = right - bar.header:GetWidth()
+        d.py = GetScreenHeight() / scale / 2 + RIGHT_COLUMN_TOP[key]
         return
     end
 
@@ -1424,7 +1506,9 @@ local function applyVisibility(bar)
     -- it can show/hide correctly when a pet is (un)summoned in combat.
     if bar.def.kind == "pet" then
         UnregisterStateDriver(bar.header, "visibility")
-        if enabled then
+        if enabled and bar._preview then
+            bar.header:Show()   -- move mode preview; see startPetPreview
+        elseif enabled then
             RegisterStateDriver(bar.header, "visibility", "[pet]show;hide")
         else
             bar.header:Hide()
@@ -1534,6 +1618,7 @@ local function getOrCreateOverlay(bar)
     label:SetPoint("CENTER")
     label:SetText(bar.def.label)
     label:SetTextColor(1, 1, 1)
+    o.label = label
 
     -- Manual drag (not StartMoving) so we can override X to snap to the screen
     -- centre; StartMoving would fight any SetPoint we make mid-drag.
@@ -1564,6 +1649,39 @@ local function getOrCreateOverlay(bar)
     return o
 end
 
+-- ── Pet / stance bar preview ─────────────────────────────────────────────────
+-- With no pet out, the [pet] driver hides the bar, so there'd be nothing to move.
+-- Move mode lifts the driver and fills the slots with stand-in icons; leaving it
+-- puts the driver back. Out of combat only, like the rest of move mode.
+local function startPetPreview(bar)
+    if getData(bar.def.key).enabled == false or UnitExists("pet") then return end
+    bar._preview = true
+    UnregisterStateDriver(bar.header, "visibility")
+    bar.header:Show()
+    for _, b in ipairs(bar.buttons) do updatePetButton(b) end
+end
+
+local function stopPetPreview(bar)
+    bar._preview = false
+    for _, b in ipairs(bar.buttons) do updatePetButton(b) end
+    applyVisibility(bar)   -- re-registers the driver (deferred if in combat)
+end
+
+-- A character with no forms has an empty, hidden stance bar. Move mode fills it
+-- with stand-in stances; applyBar re-derives the buttons either way. Shrinking
+-- back hides secure buttons, so in combat that waits for the next refresh.
+local function startStancePreview(bar)
+    if getData(bar.def.key).enabled == false or (GetNumShapeshiftForms() or 0) > 0 then return end
+    bar._preview = true
+    applyBar(bar)
+end
+
+local function stopStancePreview(bar)
+    bar._preview = false
+    if InCombatLockdown() then pendingRefresh = true; return end
+    applyBar(bar)
+end
+
 -- ── Mover interface (consumed by the addon's Edit Mode) ──────────────────────
 local function makeMover(bar)
     local mover = {}
@@ -1572,6 +1690,8 @@ local function makeMover(bar)
     function mover.applyVisibility() applyVisibility(bar) end
     function mover.enterMoveMode()
         if InCombatLockdown() then return end
+        if bar.def.kind == "pet" then startPetPreview(bar) end
+        if bar.def.kind == "stance" then startStancePreview(bar) end
         -- Suspend mouseover fading and force full visibility while editing, or a
         -- mouseover bar sits at 0 alpha — dragging an invisible bar, with the overlay (a
         -- child of the header) invisible too.
@@ -1579,10 +1699,14 @@ local function makeMover(bar)
         bar.header:SetAlpha(1)
         local o = getOrCreateOverlay(bar)
         o:ClearAllPoints(); o:SetAllPoints(bar.header)
+        o.label:SetText(bar._preview and (bar.def.label .. " (preview)") or bar.def.label)
         o:Show()
     end
     function mover.leaveMoveMode()
         if bar.overlay then bar.overlay:Hide() end
+        if bar._preview then
+            if bar.def.kind == "pet" then stopPetPreview(bar) else stopStancePreview(bar) end
+        end
         applyMouseover(bar)   -- restore mouseover fading / normal alpha
     end
     function mover.savePosition() savePosition(bar) end
@@ -1650,7 +1774,9 @@ if addon.RegisterSlash then
         if #cmds == 0 then return nil end
         return {
             { table.concat(cmds, " | "),
-              "toggle keybind mode — hover a button and press a key to bind it" },
+              "toggle keybind mode — hover a button and press a key to bind it",
+              changes = { "The game's key bindings (the same ones as Esc > Key Bindings)" },
+              note    = "Saved when you leave keybind mode, per character or account-wide as the keybind dialog's checkbox says." },
         }
     end)
 end

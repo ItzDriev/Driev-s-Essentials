@@ -168,17 +168,13 @@ local function buildChatSettingsPanel(parent)
     header:SetText("Chat")
     UI.tint(header, C.red)
 
-    local desc = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    desc:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -4)
-    desc:SetWidth(500); desc:SetJustifyH("LEFT")
-    desc:SetText("Small tweaks to Blizzard's chat. Blizzard still handles chat layout, docking and tabs.")
-    UI.tint(desc, C.textGrey)
+    UI.infoIcon(header, "Small tweaks to Blizzard's chat. Blizzard still handles layout, docking and tabs.")
 
     -- Parent switch for the whole Chat module — Panels, DataTexts and Alerts all
     -- check addon.Chat.isEnabled(), so this overrides their own enable checkboxes
     -- rather than sitting alongside them.
     local enableCB = createCheckbox(panel, "Enable Chat System", 260)
-    enableCB:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", 0, -10)
+    enableCB:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -10)
     enableCB.OnChange = function(_, checked)
         getChatData().enabled = checked
         if addon.Chat then addon.Chat.refresh() end
@@ -205,13 +201,12 @@ local function buildChatSettingsPanel(parent)
             if addon.Chat      then addon.Chat.refresh() end
             if addon.DataTexts then addon.DataTexts.refresh() end
         end,
-        fontDesc = "Font for chat message text, tab names and the DataText bars. "
-            .. "\"Default\" keeps whatever face each of them already had.",
+        fontDesc = "Font for chat text, tab names and DataText bars. \"Default\" keeps each one's existing font.",
     })
     fontBox:SetPoint("TOPLEFT", enableCB, "BOTTOMLEFT", 0, -12)
 
     local buttonsCB = createCheckbox(panel, "Hide chat buttons", 300,
-        "Hides the scroll arrows, chat menu button and the voice / text-to-speech buttons around the chat. Unticking needs a /reload to bring them back.")
+        "Hides the scroll arrows, chat menu button and voice/text-to-speech buttons. Unticking needs a /reload.")
     buttonsCB:SetPoint("TOPLEFT", fontBox, "BOTTOMLEFT", 0, -10)
     buttonsCB.OnChange = function(_, checked)
         getChatData().hideButtons = checked
@@ -219,7 +214,7 @@ local function buildChatSettingsPanel(parent)
     end
 
     local moveCB = createCheckbox(panel, "Allow moving chat anywhere", 300,
-        "Removes the margin Blizzard keeps around the chat, which otherwise stops it being dragged to the screen edges. Drag the chat by its tab as usual.")
+        "Removes Blizzard's margin around the chat so it can be dragged to the screen edges.")
     moveCB:SetPoint("TOPLEFT", buttonsCB, "BOTTOMLEFT", 0, -6)
     moveCB.OnChange = function(_, checked)
         getChatData().freeMovement = checked
@@ -227,7 +222,7 @@ local function buildChatSettingsPanel(parent)
     end
 
     local fadeCB = createCheckbox(panel, "Remove chat hover fade", 320,
-        "Stops the chat background fading in when you mouse over it. Unticking needs a /reload.")
+        "Stops the chat background fading in on mouseover. Unticking needs a /reload.")
     fadeCB:SetPoint("TOPLEFT", moveCB, "BOTTOMLEFT", 0, -6)
     fadeCB.OnChange = function(_, checked)
         getChatData().noHoverFade = checked
@@ -235,7 +230,7 @@ local function buildChatSettingsPanel(parent)
     end
 
     local textFadeCB = createCheckbox(panel, "Keep chat text visible", 320,
-        "Stops chat messages fading out after a couple of minutes of nothing happening, so the backlog stays readable without scrolling or hovering.")
+        "Stops chat messages fading out after a few minutes.")
     textFadeCB:SetPoint("TOPLEFT", fadeCB, "BOTTOMLEFT", 0, -6)
     textFadeCB.OnChange = function(_, checked)
         getChatData().noTextFade = checked
@@ -243,7 +238,7 @@ local function buildChatSettingsPanel(parent)
     end
 
     local tabsCB = createCheckbox(panel, "Flat, always-visible chat tabs", 320,
-        "Removes the raised tab graphics and the border that lights up on hover, and keeps every tab name fully legible instead of fading out. Unticking needs a /reload.")
+        "Removes the raised tab graphics and hover border, and keeps tab names fully visible. Unticking needs a /reload.")
     tabsCB:SetPoint("TOPLEFT", textFadeCB, "BOTTOMLEFT", 0, -6)
     tabsCB.OnChange = function(_, checked)
         getChatData().flatTabs = checked
@@ -269,7 +264,7 @@ local function buildChatSettingsPanel(parent)
         function(r, g, b) getChatData().tabSelectedColor = { r, g, b } end, onTabColorChange)
 
     local editBoxCB = createCheckbox(panel, "Skin the chat edit box", 300,
-        "Replaces the box you type in with a flat themed one, its border tinted by the channel you're talking in, plus a remaining-character count. Unticking needs a /reload.")
+        "A flat themed edit box with its border tinted by channel, plus a character count. Unticking needs a /reload.")
     -- -20 steps back out of the indent the two colour rows carry, so this lines
     -- up with the checkboxes above rather than with the sub-settings.
     editBoxCB:SetPoint("TOPLEFT", tabSelColorRow, "BOTTOMLEFT", -20, -12)
@@ -298,7 +293,7 @@ local function buildChatSettingsPanel(parent)
         function(v) getChatData().chatStyle = v end,
         function() if addon.Chat then addon.Chat.refresh() end end,
         "Edit box behaviour",
-        "Classic opens the edit box when you press Enter and hides it again once you're done. Instant Messenger leaves it on screen permanently. This is Blizzard's own chatStyle option (Interface > Social), which is saved per WoW account and not in your profile — if the edit box is stuck visible on one character but not another, this is why.")
+        "Classic: the edit box opens on Enter and hides when done. Instant Messenger: always visible. This is Blizzard's chatStyle option, saved per WoW account, not in your profile.")
     chatStyleDD:SetPoint("LEFT", chatStyleLbl, "RIGHT", 6, 0)
 
     -- Message decorations.
@@ -308,7 +303,7 @@ local function buildChatSettingsPanel(parent)
     UI.tint(msgHeader, C.red)
 
     local arrowCB = createCheckbox(panel, "Copy arrow on each message", 320,
-        "Puts a small white arrow at the start of each line. Clicking it drops that line's text into the edit box, where you can read or copy it. Only affects messages printed from then on.")
+        "Adds a small arrow before each line; click it to put the line's text in the edit box to copy. Applies to new messages.")
     arrowCB:SetPoint("TOPLEFT", msgHeader, "BOTTOMLEFT", 0, -8)
     arrowCB.OnChange = function(_, checked)
         getChatData().copyArrow = checked
@@ -316,7 +311,7 @@ local function buildChatSettingsPanel(parent)
     end
 
     local copyBtnCB = createCheckbox(panel, "Copy button on the chat", 320,
-        "Adds a button to the chat's top-right that opens a window with the recent chat as selectable, copy-pasteable text.")
+        "Adds a button at the chat's top right that opens the recent chat as copyable text.")
     copyBtnCB:SetPoint("TOPLEFT", arrowCB, "BOTTOMLEFT", 0, -6)
     copyBtnCB.OnChange = function(_, checked)
         getChatData().copyButton = checked
@@ -324,7 +319,7 @@ local function buildChatSettingsPanel(parent)
     end
 
     local bottomBtnCB = createCheckbox(panel, "Jump-to-newest button on the chat", 320,
-        "Sits just below the copy button and scrolls a scrolled-back chat frame straight back to the newest message. Blizzard's own version of this lives in the button column that \"Hide chat buttons\" removes.")
+        "A button below the copy button that jumps a scrolled-back chat to the newest message.")
     bottomBtnCB:SetPoint("TOPLEFT", copyBtnCB, "BOTTOMLEFT", 0, -6)
     bottomBtnCB.OnChange = function(_, checked)
         getChatData().scrollBottomButton = checked
@@ -332,7 +327,7 @@ local function buildChatSettingsPanel(parent)
     end
 
     local linkifyCB = createCheckbox(panel, "Detect links in messages", 320,
-        "Outlines any http(s) link as [link] and colours it. Clicking it drops the plain URL into the edit box, where you can read or copy it. Only affects messages printed from then on.")
+        "Shows http(s) links as a coloured [link]; click it to put the URL in the edit box to copy. Applies to new messages.")
     linkifyCB:SetPoint("TOPLEFT", bottomBtnCB, "BOTTOMLEFT", 0, -6)
     linkifyCB.OnChange = function(_, checked)
         getChatData().linkifyURLs = checked
@@ -340,7 +335,7 @@ local function buildChatSettingsPanel(parent)
     end
 
     local stampCB = createCheckbox(panel, "Show timestamps", 320,
-        "Prints the time in front of each message. The copy arrow, when on, always sits to the left of the timestamp. Copying a line leaves the timestamp out.")
+        "Shows the time before each message. Copied lines leave the timestamp out.")
     stampCB:SetPoint("TOPLEFT", linkifyCB, "BOTTOMLEFT", 0, -6)
     stampCB.OnChange = function(_, checked)
         getChatData().timestamps = checked
@@ -366,11 +361,11 @@ local function buildChatSettingsPanel(parent)
         function(v) getChatData().timestampFormat = v end,
         function() if addon.Chat then addon.Chat.refresh() end end,
         "Timestamp format",
-        "Each option is written the way it will appear in front of a message.")
+        "Each option shows how it will look.")
     stampDD:SetPoint("LEFT", stampLbl, "RIGHT", 6, 0)
 
     local stampWidthCB = createCheckbox(panel, "Equal-width timestamps", 320,
-        "Off by default. Pads timestamps with spaces so they always take up the same width, even though some digits render narrower than others in most fonts. Only affects messages printed from then on.")
+        "Pads timestamps to a fixed width so they line up. Applies to new messages.")
     stampWidthCB:SetPoint("TOPLEFT", stampRow, "BOTTOMLEFT", 0, -8)
     stampWidthCB.OnChange = function(_, checked)
         getChatData().timestampEqualWidth = checked
@@ -378,7 +373,7 @@ local function buildChatSettingsPanel(parent)
     end
 
     local stickyCB = createCheckbox(panel, "Sticky chat", 320,
-        "Reopens the edit box on whatever channel you last spoke in, instead of dropping back to Say every time.")
+        "Reopens the edit box on the channel you last used instead of Say.")
     stickyCB:SetPoint("TOPLEFT", stampWidthCB, "BOTTOMLEFT", -20, -12)
     stickyCB.OnChange = function(_, checked)
         getChatData().stickyChat = checked
@@ -386,7 +381,7 @@ local function buildChatSettingsPanel(parent)
     end
 
     local stickyWCB = createCheckbox(panel, "...including whispers", 320,
-        "Off by default on purpose: with whispers sticky, a message meant for Say goes to whoever you last whispered.")
+        "Off by default: with this on, a message meant for Say can go to whoever you last whispered.")
     stickyWCB:SetPoint("TOPLEFT", stickyCB, "BOTTOMLEFT", 0, -6)
     stickyWCB.OnChange = function(_, checked)
         getChatData().stickyWhispers = checked
@@ -394,7 +389,7 @@ local function buildChatSettingsPanel(parent)
     end
 
     local historyCB = createCheckbox(panel, "Remember sent messages", 320,
-        "With the edit box open, Up and Down step through messages you've sent before so you can re-send or edit them. Saved per character, and kept across sessions.")
+        "With the edit box open, Up and Down cycle through messages you've sent. Saved per character.")
     historyCB:SetPoint("TOPLEFT", stickyWCB, "BOTTOMLEFT", 0, -12)
     historyCB.OnChange = function(_, checked)
         getChatData().chatHistory = checked
@@ -442,7 +437,7 @@ local function buildChatSettingsPanel(parent)
         function(v) style().bgOpacity = v end, onStyleChange, "%")
 
     local channelCB = createCheckbox(panel, "Colour border by channel", 300,
-        "Tints the border to match what you're typing in (Say, Party, Guild...). Turn it off to use the fixed border colour below instead.")
+        "Tints the border by channel (Say, Party, Guild...). Off: uses the fixed border colour below.")
     channelCB:SetPoint("TOPLEFT", bgOpRow, "BOTTOMLEFT", 0, -8)
     channelCB.OnChange = function(_, checked)
         style().useChannelColor = checked
@@ -597,7 +592,7 @@ local function buildPanelSection(panel, anchorAbove, index, xOffset)
         onChange()
     end, {
         tipTitle = "Dock to bar",
-        tipBody  = "Docked, the panel follows that bar instead of its own saved position.",
+        tipBody  = "Docked, the panel follows that bar instead of its own position.",
     })
     dockDD:SetPoint("LEFT", dockHeader, "RIGHT", 6, 0)
 
@@ -637,15 +632,11 @@ local function buildPanelsPanel(parent)
     header:SetText("Chat Panels")
     UI.tint(header, C.red)
 
-    local desc = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    desc:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -4)
-    desc:SetWidth(500); desc:SetJustifyH("LEFT")
-    desc:SetText("Background panels to sit behind your chat. Drag a chat window by its tab and drop it onto a panel to dock it — the chat resizes to fit. Drag it off again to undock.")
-    UI.tint(desc, C.textGrey)
+    UI.infoIcon(header, "Background panels for your chat. Drag a chat window by its tab onto a panel to dock it; it resizes to fit. Drag it off to undock.")
 
     local lockCB = createCheckbox(panel, "Lock chat position", 300,
-        "Locked, the chat stays exactly where it is and can't be dragged. Unlock it to move it around or drop it onto a panel.")
-    lockCB:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", 0, -10)
+        "Locked, the chat can't be dragged. Unlock it to move it or drop it onto a panel.")
+    lockCB:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -10)
     lockCB.OnChange = function(_, checked)
         if addon.ChatDock then addon.ChatDock.setLocked(checked) end
     end
@@ -656,7 +647,7 @@ local function buildPanelsPanel(parent)
         if addon.ChatDock then addon.ChatDock.undockAll() end
     end)
     attachTooltip(undockBtn, "Undock all",
-        "Releases every docked chat window. They stay where they are — they just stop following their panel.")
+        "Undocks every chat window. They stay where they are.")
 
     -- Both sections hang off the same top anchor; the x-offset on the second
     -- puts it in a column beside the first rather than below it.
@@ -718,7 +709,7 @@ local function getEditorPopup()
 
     local codeLbl = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     codeLbl:SetPoint("TOPLEFT", labelLbl, "BOTTOMLEFT", 0, -16)
-    codeLbl:SetText('Code (Lua, must return a string/number — e.g. return GetFramerate())')
+    codeLbl:SetText("Code (Lua, must return a string or number, e.g. return GetFramerate())")
     UI.tint(codeLbl, C.textWhite)
 
     local codeBoxWrap = CreateFrame("Frame", nil, panel, "BackdropTemplate")
@@ -837,14 +828,10 @@ local function buildDataTextsPanel(parent)
     header:SetText("DataTexts")
     UI.tint(header, C.red)
 
-    local desc = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    desc:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -4)
-    desc:SetWidth(560); desc:SetJustifyH("LEFT")
-    desc:SetText("Create as many bars as you like, put whichever stats you want on each, and drag them anywhere via Edit Mode.")
-    UI.tint(desc, C.textGrey)
+    UI.infoIcon(header, "Create bars, choose the stats on each, and move them in Edit Mode.")
 
     local enableCB = createCheckbox(panel, "Enable DataText bars", 260)
-    enableCB:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", 0, -10)
+    enableCB:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -10)
     enableCB.OnChange = function(_, checked)
         getDTData().enabled = checked
         if addon.DataTexts then addon.DataTexts.refresh() end
@@ -1086,10 +1073,10 @@ local function buildDataTextsPanel(parent)
     local paddingRow, paddingStepper = addStepperRow(createInner, heightRow, "Side padding:", 0, 200,
         function() local c = getSelBar(); return c and c.padding or 6 end,
         function(v) local c = getSelBar(); if c then c.padding = v end end, onBarChange, "px", nil,
-        "Inset from each end of the bar. The gap between datatexts is worked out from what's left, spread evenly — so raising this draws them together.")
+        "Inset from each end of the bar. Datatexts spread evenly over what's left, so raising this draws them together.")
 
     local fixedWCB = createCheckbox(createInner, "Fixed width", 300,
-        "Keeps the bar at a set width instead of growing to fit. Datatexts that don't fit are shortened rather than dropped, so nothing disappears without warning.")
+        "Keeps the bar a fixed width instead of growing to fit. Datatexts that don't fit are shortened, not dropped.")
     fixedWCB:SetPoint("TOPLEFT", paddingRow, "BOTTOMLEFT", 0, -10)
     fixedWCB.OnChange = function(_, checked)
         local c = getSelBar()
@@ -1215,11 +1202,7 @@ local function buildDataTextsPanel(parent)
     orderHeader:SetText("Order")
     UI.tint(orderHeader, C.red)
 
-    local orderHint = statsInner:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    orderHint:SetPoint("TOPLEFT", orderHeader, "BOTTOMLEFT", 0, -4)
-    orderHint:SetWidth(460); orderHint:SetJustifyH("LEFT")
-    orderHint:SetText("Left to right across the bar. Use the arrows to move a stat.")
-    UI.tint(orderHint, C.textDim)
+    UI.infoIcon(orderHeader, "Left to right across the bar. Use the arrows to move a stat.")
 
     local orderRows = {}
     local ORDER_ROW_H = 24
@@ -1263,7 +1246,7 @@ local function buildDataTextsPanel(parent)
         for i, key in ipairs(order) do
             local row = orderRows[i]
             row:ClearAllPoints()
-            row:SetPoint("TOPLEFT", orderHint, "BOTTOMLEFT", 0, -8 - (i - 1) * ORDER_ROW_H)
+            row:SetPoint("TOPLEFT", orderHeader, "BOTTOMLEFT", 0, -8 - (i - 1) * ORDER_ROW_H)
             row.idx:SetText(i .. ".")
             row.name:SetText(labels[key] or key)
 
@@ -1295,7 +1278,7 @@ local function buildDataTextsPanel(parent)
         cfgTitle, moveBtn, delBtn, nameRow, enableBarCB, heightRow, paddingRow,
         fixedWCB, widthRow, minWRow, borderRow,
         bgColorRow, bgOpRow, bdColorRow, bdOpRow,
-        textsHeader, orderHeader, orderHint,
+        textsHeader, orderHeader,
     }
 
     -- ══ Labels › General (stat value color) ═══════════════════════════════════
@@ -1312,7 +1295,7 @@ local function buildDataTextsPanel(parent)
         function(r, g, b) getDTData().valueColor = { r, g, b } end,
         function() if addon.DataTexts then addon.DataTexts.refresh() end end)
     attachTooltip(valueColorSwatch, "Value color",
-        "Colours just the value on every stat, never its label - except FPS/Latency, Durability and Gold, which already colour themselves.")
+        "Colours only the value on every stat, never its label. FPS/Latency, Durability and Gold colour themselves.")
 
     -- ══ Labels › General (text prefixes) ══════════════════════════════════════
     local prefixHeader = genInner:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
@@ -1320,11 +1303,7 @@ local function buildDataTextsPanel(parent)
     prefixHeader:SetText("Labels")
     UI.tint(prefixHeader, C.red)
 
-    local prefixHint = genInner:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    prefixHint:SetPoint("TOPLEFT", prefixHeader, "BOTTOMLEFT", 0, -4)
-    prefixHint:SetWidth(460); prefixHint:SetJustifyH("LEFT")
-    prefixHint:SetText("The text shown in front of each value — change \"Stamina: \" to \"Stam: \", or clear it to show the number alone. Trailing spaces are kept.")
-    UI.tint(prefixHint, C.textGrey)
+    UI.infoIcon(prefixHeader, "Text shown before each value, e.g. \"Stam: \". Clear it to show only the number. Trailing spaces are kept.")
 
     local prefixRows = {}
     local PREFIX_ROW_H = 26
@@ -1367,7 +1346,7 @@ local function buildDataTextsPanel(parent)
         for i, entry in ipairs(list) do
             local row = prefixRows[i]
             row:ClearAllPoints()
-            row:SetPoint("TOPLEFT", prefixHint, "BOTTOMLEFT", 0, -10 - (i - 1) * PREFIX_ROW_H)
+            row:SetPoint("TOPLEFT", prefixHeader, "BOTTOMLEFT", 0, -10 - (i - 1) * PREFIX_ROW_H)
             row.name:SetText(entry.label)
 
             if not row.box:HasFocus() then
@@ -1401,11 +1380,7 @@ local function buildDataTextsPanel(parent)
     goldHeader:SetText("Gold Tooltip")
     UI.tint(goldHeader, C.red)
 
-    local goldHint = blInner:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    goldHint:SetPoint("TOPLEFT", goldHeader, "BOTTOMLEFT", 0, -4)
-    goldHint:SetWidth(460); goldHint:SetJustifyH("LEFT")
-    goldHint:SetText("Hovering the Gold datatext lists every character it has seen, and their total. Characters listed here are left out of both the list and the total. Either \"Name\" or \"Name - Realm\" works.")
-    UI.tint(goldHint, C.textGrey)
+    UI.infoIcon(goldHeader, "The Gold datatext's tooltip lists every character it has seen and their total. Characters listed here are left out. Use \"Name\" or \"Name - Realm\".")
 
     local function blacklist()
         local d = getDTData()
@@ -1415,7 +1390,7 @@ local function buildDataTextsPanel(parent)
 
     local blWrap = CreateFrame("Frame", nil, blInner, "BackdropTemplate")
     blWrap:SetSize(200, 22)
-    blWrap:SetPoint("TOPLEFT", goldHint, "BOTTOMLEFT", 0, -10)
+    blWrap:SetPoint("TOPLEFT", goldHeader, "BOTTOMLEFT", 0, -10)
     applyBackdrop(blWrap, 1, C.panelDark, C.tabBorder)
 
     local blBox = CreateFrame("EditBox", nil, blWrap)
@@ -1490,14 +1465,10 @@ local function buildDataTextsPanel(parent)
     customHeader:SetText("Custom Stats")
     UI.tint(customHeader, C.red)
 
-    local customDesc = custInner:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    customDesc:SetPoint("TOPLEFT", customHeader, "BOTTOMLEFT", 0, -4)
-    customDesc:SetWidth(560); customDesc:SetJustifyH("LEFT")
-    customDesc:SetText("Write a small Lua snippet that returns the text to display, then tick it on a bar's Stats list. Runs only on your own client.")
-    UI.tint(customDesc, C.textGrey)
+    UI.infoIcon(customHeader, "Write a Lua snippet that returns the text to show, then tick it on a bar's Stats list. Runs only on your client.")
 
     local newCustomBtn = flatButton(custInner, "New Custom Stat", 160, 24)
-    newCustomBtn:SetPoint("TOPLEFT", customDesc, "BOTTOMLEFT", 0, -10)
+    newCustomBtn:SetPoint("TOPLEFT", customHeader, "BOTTOMLEFT", 0, -10)
     newCustomBtn:SetScript("OnClick", function() openEditor(nil) end)
 
     local customRows = {}
@@ -1694,22 +1665,18 @@ local function buildChatWindowsPanel(parent)
     header:SetText("Chat Windows")
     UI.tint(header, C.red)
 
-    local desc = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    desc:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -4)
-    desc:SetWidth(620); desc:SetJustifyH("LEFT")
-    desc:SetText("WoW saves your chat windows per character, so every alt starts with just General and the Combat Log. The list below lives in your profile, and at login each character's tabs are reconciled against it — missing windows created, the rest renamed and refilled — so they all end up with the same tabs showing the same things. Closing windows the list doesn't mention is opt-in below. The first two are WoW's own and can't be removed, only renamed.")
-    UI.tint(desc, C.textGrey)
+    UI.infoIcon(header, "Gives every character the same chat windows. The list is saved in your profile; at login each character's tabs are matched to it (missing windows created, others renamed and refilled).\nThe first two windows are WoW's own: they can be renamed but not removed.")
 
     local enableCB = createCheckbox(panel, "Build these chat windows on login", 320,
-        "A few seconds after you log in, this character's tabs are reconciled against the list below: missing windows are created, and the rest are renamed and refilled to match.")
-    enableCB:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", 0, -12)
+        "A few seconds after login, this character's tabs are matched to the list below: missing windows are created, the rest renamed and refilled.")
+    enableCB:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -12)
     enableCB.OnChange = function(_, checked)
         addon.db.settings.chatWindows = addon.db.settings.chatWindows or {}
         addon.db.settings.chatWindows.enabled = checked
     end
 
     local closeCB = createCheckbox(panel, "Close windows that aren't on the list", 320,
-        "Makes the reconciliation work both ways, so a character with leftover tabs from an older layout ends up matching the list exactly. Off by default, since it's the half that destroys something: leave it off and windows are only ever added. The first two are WoW's own and are never closed, and neither are open whisper tabs.")
+        "Also closes windows not on the list, so tabs match exactly. Off by default: off, windows are only ever added. WoW's first two windows and whisper tabs are never closed.")
     closeCB:SetPoint("TOPLEFT", enableCB, "BOTTOMLEFT", 0, -6)
     closeCB.OnChange = function(_, checked)
         addon.db.settings.chatWindows = addon.db.settings.chatWindows or {}
@@ -1721,7 +1688,7 @@ local function buildChatWindowsPanel(parent)
     local applyBtn = flatButton(panel, "Apply Now", 100, 22)
     applyBtn:SetPoint("TOPLEFT", closeCB, "BOTTOMLEFT", 0, -12)
     attachTooltip(applyBtn, "Apply Now",
-        "Runs the same pass that happens at login against this character, without waiting for a reload.")
+        "Runs the login pass on this character now.")
     applyBtn:SetScript("OnClick", function()
         local mod = CW()
         if not mod then return end
@@ -1734,7 +1701,7 @@ local function buildChatWindowsPanel(parent)
         if unplaced > 0 then
             -- WoW allows ten windows and no more; saying so beats a list entry
             -- that silently never appears.
-            status:SetText(("Applied — but %d window%s couldn't be created; every chat window slot is in use.")
+            status:SetText(("Applied, but %d window%s couldn't be created: every chat window slot is in use.")
                 :format(unplaced, unplaced == 1 and "" or "s"))
         elseif closed > 0 then
             status:SetText(("Applied — %d window%s closed to match the list.")
@@ -1748,7 +1715,7 @@ local function buildChatWindowsPanel(parent)
     local captureBtn = flatButton(panel, "Capture This Character", 170, 22)
     captureBtn:SetPoint("LEFT", applyBtn, "RIGHT", 8, 0)
     attachTooltip(captureBtn, "Capture This Character",
-        "Replaces the list below with the chat windows this character already has, so a setup you built by hand can be pushed to everyone else. Temporary whisper tabs are skipped.")
+        "Replaces the list below with this character's current chat windows, so a hand-built setup can be shared with every character. Whisper tabs are skipped.")
     captureBtn:SetScript("OnClick", function()
         local mod = CW()
         if not mod then return end
@@ -1780,7 +1747,7 @@ local function buildChatWindowsPanel(parent)
         local mod = CW()
         if not mod then return end
         if not mod.isEnabled() then
-            status:SetText("Saved to the list — tick the box above for changes to reach the chat window.")
+            status:SetText("Saved. Tick the box above for changes to reach the chat window.")
             return
         end
 
@@ -1805,7 +1772,7 @@ local function buildChatWindowsPanel(parent)
                 end
                 status:SetText(#missing > 0
                     and ("Not receiving yet: " .. table.concat(missing, ", ")
-                         .. " — add them on the Channels tab so this character joins them.")
+                         .. "(add them on the Channels tab so this character joins them).")
                     or "")
             end
 
@@ -1828,9 +1795,9 @@ local function buildChatWindowsPanel(parent)
         -- Opened on the spot rather than at the next login: a "New Window" button
         -- that adds a row and nothing else reads as broken.
         if not mod.isEnabled() then
-            status:SetText("Added to the list — tick the box above for it to be created in game.")
+            status:SetText("Added. Tick the box above for it to be created in game.")
         elseif not mod.applyOne(index) then
-            status:SetText("Added to the list, but every chat window slot is already in use.")
+            status:SetText("Added to the list, but every chat window slot is in use.")
         else
             status:SetText("")
         end
@@ -1878,7 +1845,7 @@ local function buildChatWindowsPanel(parent)
         if not mod.renameWindow(selected, text) and not mod.isEnabled() then
             -- Renaming is the one edit here with an immediate, visible effect, so
             -- it's worth saying when the module being off is what swallowed it.
-            status:SetText("Renamed on the list — tick the box above for it to reach the chat tab.")
+            status:SetText("Renamed. Tick the box above for it to reach the chat tab.")
         end
         refreshAll()
     end
@@ -1902,19 +1869,19 @@ local function buildChatWindowsPanel(parent)
     local upBtn = flatButton(nameRow, "^", 22, 22, "GameFontNormalSmall")
     upBtn:SetPoint("LEFT", nameWrap, "RIGHT", 8, 0)
     attachTooltip(upBtn, "Move Up",
-        "Moves this window one place earlier in the list, swapping it with the one above. The first two are WoW's own and always lead, so nothing moves past them.")
+        "Moves this window up one place. WoW's first two windows always stay first.")
     upBtn:SetScript("OnClick", function() moveSelected(-1) end)
 
     local downBtn = flatButton(nameRow, "v", 22, 22, "GameFontNormalSmall")
     downBtn:SetPoint("LEFT", upBtn, "RIGHT", 2, 0)
     attachTooltip(downBtn, "Move Down",
-        "Moves this window one place later in the list, swapping it with the one below.")
+        "Moves this window down one place.")
     downBtn:SetScript("OnClick", function() moveSelected(1) end)
 
     local delBtn = flatButton(nameRow, "Delete", 70, 22)
     delBtn:SetPoint("LEFT", downBtn, "RIGHT", 8, 0)
     attachTooltip(delBtn, "Delete",
-        "Drops this window from the list and closes it on this character. Other characters keep theirs until they next log in, and only if \"Close windows that aren't on the list\" is ticked.")
+        "Removes this window from the list and closes it on this character. Other characters only close it if \"Close windows that aren't on the list\" is ticked.")
     delBtn:SetScript("OnClick", function()
         local cfg = selectedCfg()
         local mod = CW()
@@ -1942,7 +1909,7 @@ local function buildChatWindowsPanel(parent)
     local fixedNote = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     fixedNote:SetPoint("TOPLEFT", nameRow, "BOTTOMLEFT", 0, -14)
     fixedNote:SetWidth(520); fixedNote:SetJustifyH("LEFT")
-    fixedNote:SetText("What the Combat Log shows is driven by WoW's own combat log filters, not by message types or channels, so there's nothing else to set here. Renaming it applies to every character on this profile.")
+    fixedNote:SetText("Combat Log content is set by WoW's own combat log filters. Renaming applies to every character on this profile.")
     UI.tint(fixedNote, C.textGrey)
     fixedNote:Hide()
 
@@ -1985,14 +1952,10 @@ local function buildChatWindowsPanel(parent)
     chanHeader:SetText("Channels")
     UI.tint(chanHeader, C.red)
 
-    local chanDesc = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    chanDesc:SetPoint("TOPLEFT", chanHeader, "BOTTOMLEFT", 0, -4)
-    chanDesc:SetWidth(480); chanDesc:SetJustifyH("LEFT")
-    chanDesc:SetText("Everything on the Channels tab, plus whatever this character is currently in.")
-    UI.tint(chanDesc, C.textGrey)
+    UI.infoIcon(chanHeader, "Everything on the Channels tab, plus channels this character is in.")
 
     local chanGrid = makeCheckGrid(panel, 3, 160, 20)
-    chanGrid:SetPoint("TOPLEFT", chanDesc, "BOTTOMLEFT", 0, -6)
+    chanGrid:SetPoint("TOPLEFT", chanHeader, "BOTTOMLEFT", 0, -6)
     chanGrid.OnToggle = function(key, checked)
         local cfg = selectedCfg()
         if not cfg then return end
@@ -2120,22 +2083,18 @@ local function buildChannelsPanel(parent)
     header:SetText("Channels")
     UI.tint(header, C.red)
 
-    local desc = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    desc:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -4)
-    desc:SetWidth(620); desc:SetJustifyH("LEFT")
-    desc:SetText("Channels every character on this profile should be in. They're joined a few seconds after login if you aren't in them already, and land in your main chat window unless the Chat Windows tab assigns them somewhere else. WoW hands out channel numbers (/1, /2, ...) in join order, which differs per character because the client joins your zone channels before we get a look in — so pin the ones you care about to a fixed number below.")
-    UI.tint(desc, C.textGrey)
+    UI.infoIcon(header, "Channels every character on this profile should be in, joined a few seconds after login. They go to your main chat window unless Chat Windows assigns them elsewhere.\nChannel numbers (/1, /2...) follow join order, so pin the ones you care about to a fixed number below.")
 
     local enableCB = createCheckbox(panel, "Join these channels on login", 320,
-        "Joins anything on the list you aren't already in, then applies the numbers and colours below. Removing an entry never leaves a channel for you — use /leave for that.")
-    enableCB:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", 0, -12)
+        "Joins any listed channel you aren't in, then applies the numbers and colours below. Removing an entry never leaves the channel; use /leave for that.")
+    enableCB:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -12)
     enableCB.OnChange = function(_, checked)
         addon.db.settings.chatChannels = addon.db.settings.chatChannels or {}
         addon.db.settings.chatChannels.enabled = checked
     end
 
     local autoCB = createCheckbox(panel, "Add channels I join automatically", 320,
-        "Watches for channels this character is in that aren't on the list yet and adds them, so joining something once on one character puts it on every other. Channels you Remove by hand stay off the list even while you're still in them.")
+        "Adds channels this character joins to the list, so joining once puts them on every character. Channels you removed by hand stay off.")
     autoCB:SetPoint("TOPLEFT", enableCB, "BOTTOMLEFT", 0, -6)
     autoCB.OnChange = function(_, checked)
         addon.db.settings.chatChannels = addon.db.settings.chatChannels or {}
@@ -2194,7 +2153,7 @@ local function buildChannelsPanel(parent)
     local joinBtn = flatButton(panel, "Join Now", 100, 22)
     joinBtn:SetPoint("TOPLEFT", addRow, "BOTTOMLEFT", 0, -10)
     attachTooltip(joinBtn, "Join Now",
-        "Runs the same pass that happens at login against this character, without waiting for a reload.")
+        "Runs the login pass on this character now.")
     joinBtn:SetScript("OnClick", function()
         local mod = CC()
         if not mod then return end
@@ -2203,20 +2162,20 @@ local function buildChannelsPanel(parent)
             return
         end
         mod.apply()
-        status:SetText("Joining — channel numbers and colours settle after a few seconds.")
+        status:SetText("Joining. Channel numbers and colours settle after a few seconds.")
         refreshAll()
     end)
 
     local captureBtn = flatButton(panel, "Capture This Character", 170, 22)
     captureBtn:SetPoint("LEFT", joinBtn, "RIGHT", 8, 0)
     attachTooltip(captureBtn, "Capture This Character",
-        "Adds every channel this character is currently in that isn't already listed, keeping their present colours. Nothing already on the list is touched, and unlike the automatic pass this also brings back anything you removed by hand.")
+        "Adds every channel this character is in that isn't listed yet, keeping their colours. Unlike the automatic pass, this also restores channels you removed by hand.")
     captureBtn:SetScript("OnClick", function()
         local mod = CC()
         if not mod then return end
         local n = mod.captureCurrent()
         status:SetText(n == 0
-            and "Nothing new — the list already covers every channel you're in."
+            and "Nothing new: the list already has every channel you're in."
             or ("Added %d channel%s."):format(n, n == 1 and "" or "s"))
         refreshAll()
     end)
@@ -2256,7 +2215,7 @@ local function buildChannelsPanel(parent)
         wantBox:SetHeight(14)
         wantWrap:SetPoint("LEFT", slash, "RIGHT", 2, 0)
         attachTooltip(wantWrap, "Channel number",
-            "Pins this channel to a fixed number on every character, by reordering the channel list the way WoW's own chat settings do. Leave it empty to let join order decide.")
+            "Pins this channel to a fixed number on every character. Leave empty to let join order decide.")
         row.wantBox = wantBox
 
         local function storedWant()
@@ -2291,7 +2250,7 @@ local function buildChannelsPanel(parent)
         row.colorCB = createCheckbox(row, "Colour", 70)
         row.colorCB:SetPoint("LEFT", state, "RIGHT", 6, 0)
         attachTooltip(row.colorCB, "Colour",
-            "Recolours this channel's messages. Left off, WoW's own colour for the channel number is kept.")
+            "Recolours this channel's messages. Off: WoW's own colour is kept.")
 
         -- Rows are pooled and show a different entry after a move or a delete, so
         -- the swatch reads row.entry live rather than closing over one entry.
@@ -2330,7 +2289,7 @@ local function buildChannelsPanel(parent)
     local emptyText = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     emptyText:SetPoint("TOPLEFT", status, "BOTTOMLEFT", 0, -10)
     emptyText:SetWidth(600); emptyText:SetJustifyH("LEFT")
-    emptyText:SetText("No channels listed yet. Type one above, or hit Capture This Character to pull in the ones you're already in.")
+    emptyText:SetText("No channels yet. Type one above, or click Capture This Character to add the ones you're in.")
     UI.tint(emptyText, C.textDim)
 
     refreshAll = function()
@@ -2415,14 +2374,10 @@ local function buildAlertsPanel(parent)
     header:SetText("Whispers")
     UI.tint(header, C.red)
 
-    local desc = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    desc:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -4)
-    desc:SetWidth(520); desc:SetJustifyH("LEFT")
-    desc:SetText("Play a sound when someone whispers you. The list comes from LibSharedMedia, so any sound pack you have installed shows up here automatically.")
-    UI.tint(desc, C.textGrey)
+    UI.infoIcon(header, "Plays a sound when someone whispers you. Sounds come from LibSharedMedia.")
 
     local enableCB = createCheckbox(panel, "Play a sound on whisper", 300)
-    enableCB:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", 0, -12)
+    enableCB:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -12)
     enableCB.OnChange = function(_, checked) alerts().whisperEnabled = checked end
 
     local soundRow = CreateFrame("Frame", nil, panel)
@@ -2464,7 +2419,7 @@ local function buildAlertsPanel(parent)
     local _, throttleStepper = addStepperRow(panel, status, "Minimum gap:", 0, 30,
         function() return alerts().throttle or 3 end,
         function(v) alerts().throttle = v end, nil, "sec", nil,
-        "How long to wait before the sound can play again. Whispers often arrive in bursts, and without a gap they stack into one long noise.")
+        "Minimum time between sounds, so a burst of whispers doesn't stack into one long noise.")
 
     local function refreshPanel()
         local d = alerts()

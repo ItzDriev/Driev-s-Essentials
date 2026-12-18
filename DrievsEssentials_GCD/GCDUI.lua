@@ -89,11 +89,13 @@ local function stepperRow(parent, above, dy, text, opts)
     return row
 end
 
-local function sectionHeader(panel, above, dy, text)
+-- `desc` becomes an (i) beside the heading, never text under it.
+local function sectionHeader(panel, above, dy, text, desc)
     local fs = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     fs:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, dy)
     fs:SetText(text)
     UI.tint(fs, C.red)
+    UI.infoIcon(fs, desc)
     return fs
 end
 
@@ -107,8 +109,7 @@ local function buildGeneralPanel(parent)
     UI.tint(header, C.red)
 
     local enableCB = createCheckbox(panel, "Enable GCD tracker", 300,
-        "Puts an icon on a moving track for every spell you cast, newest first, "
-            .. "so you can read back what you just did.")
+        "Shows an icon on a moving track for every spell you cast, so you can read back what you just did.")
     enableCB:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -12)
     enableCB.OnChange = function(_, checked)
         gcdData().enabled = checked
@@ -126,11 +127,8 @@ local function buildGeneralPanel(parent)
         if addon.GCD then addon.GCD.preview() end
     end)
     attachTooltip(testBtn, "Test",
-        { "Sends a run of icons across the track, spaced exactly as a rotation "
-            .. "cast on every global would space them.",
-          "The art is borrowed from your action bars, so it looks like the real "
-            .. "thing. The tracker has to be enabled for there to be anything to "
-            .. "send them to." })
+        { "Sends test icons across the track, spaced as a cast on every global cooldown would be.",
+          "Uses icons from your action bars. The tracker must be enabled." })
 
     -- ── Track ───────────────────────────────────────────────────────────────
     local trackHeader = sectionHeader(panel, moveBtn, -22, "Track")
@@ -147,10 +145,8 @@ local function buildGeneralPanel(parent)
         function(v) gcdData().direction = v end,
         apply,
         "Direction",
-        { "The way icons travel. A new cast always appears at the end they set "
-            .. "off from, so right to left puts the newest icon on the right.",
-          "The up and down options turn the track on its side; the frame "
-            .. "re-sizes itself to match." })
+        { "Direction icons travel. New casts appear at the starting end.",
+          "Up and down turn the track vertical; the frame resizes to match." })
     dirDD:SetPoint("LEFT", dirLbl, "RIGHT", 10, 0)
 
     local sizeRow = stepperRow(panel, dirRow, -6, "Icon size:", {
@@ -165,8 +161,7 @@ local function buildGeneralPanel(parent)
         set = function(v) gcdData().iconCount = v end,
     })
     attachTooltip(countRow.stepper, "Icons shown",
-        "How many icons long the track is. An icon fades out as it leaves the "
-            .. "last slot, so this is also how far back the history reaches.")
+        "Track length in icons. Icons fade out past the last slot, so this is also how far back the history goes.")
 
     local spacingRow = stepperRow(panel, countRow, -6, "Spacing:", {
         min = 0, max = 30, step = 1, suffix = "px",
@@ -174,8 +169,7 @@ local function buildGeneralPanel(parent)
         set = function(v) gcdData().spacing = v end,
     })
     attachTooltip(spacingRow.stepper, "Spacing",
-        "Gap between icons. It counts towards the distance each icon travels, so "
-            .. "widening it does not make them arrive any closer together.")
+        "Gap between icons.")
 
     local speedRow = stepperRow(panel, spacingRow, -6, "Seconds per icon:", {
         min = 0.2, max = 6, step = 0.1, valueWidth = 40, suffix = "sec",
@@ -184,19 +178,12 @@ local function buildGeneralPanel(parent)
         set = function(v) gcdData().travel = v end,
     })
     attachTooltip(speedRow.stepper, "Seconds per icon",
-        { "How long an icon takes to move one slot along. At 1.5 — the Classic "
-            .. "global cooldown — a rotation cast on every global drops each icon "
-            .. "exactly one slot behind the last, with no gaps and no overlap.",
-          "Lower values scroll faster and spread your casts further apart; higher "
-            .. "values keep each icon on screen longer.",
-          "Cast quicker than this and the push below takes over, so this is the "
-            .. "speed the track settles back to rather than a speed limit." })
+        { "Time for an icon to move one slot. At 1.5 (the Classic global cooldown), casting on every global spaces icons exactly one slot apart.",
+          "Lower scrolls faster; higher keeps icons on screen longer.",
+          "Casting faster than this triggers the push below, so this is the resting speed, not a limit." })
 
     local pushCB = createCheckbox(panel, "Push the track along for a new cast", 320,
-        "Casting quicker than the track scrolls shoves the whole thing along to "
-            .. "make room, and the new icon slides straight in — so pressing a "
-            .. "button always shows up immediately. Off: the new icon waits at "
-            .. "the edge until the track has scrolled far enough on its own.")
+        "Casting faster than the track scrolls pushes it along so the new icon shows immediately. Off: new icons wait at the edge.")
     pushCB:SetPoint("TOPLEFT", speedRow, "BOTTOMLEFT", 0, -10)
     pushCB.OnChange = function(_, checked)
         gcdData().push = checked
@@ -210,11 +197,8 @@ local function buildGeneralPanel(parent)
         set = function(v) gcdData().pushTime = v end,
     })
     attachTooltip(pushTimeRow.stepper, "Push time",
-        { "How long the shove takes. It eases off rather than stopping dead, so "
-            .. "the track never changes speed abruptly.",
-          "Short feels snappier and is closer to an instant jump; longer reads "
-            .. "as a smoother slide. Every icon keeps its exact spacing either "
-            .. "way — the whole track moves as one piece." })
+        { "How long the push takes. It eases out, so the speed never changes abruptly.",
+          "Short is snappier; long is a smoother slide." })
 
     -- ── Visibility ──────────────────────────────────────────────────────────
     local visHeader = sectionHeader(panel, pushTimeRow, -22, "Visibility")
@@ -231,13 +215,10 @@ local function buildGeneralPanel(parent)
         set = function(v) gcdData().opacityOOC = v end,
     })
     attachTooltip(oocRow.stepper, "Opacity out of combat",
-        "Lets the track fade back when you are not fighting instead of being "
-            .. "turned off. Edit Mode always shows it at full opacity so it stays "
-            .. "draggable.")
+        "Fades the track out of combat instead of hiding it. Edit Mode always shows it at full opacity.")
 
     local hideOOCCB = createCheckbox(panel, "Hide entirely out of combat", 300,
-        "Stronger than the opacity above: the track is not drawn at all until "
-            .. "you enter combat. Anything on it when combat ends disappears with it.")
+        "Hides the track completely until you enter combat.")
     hideOOCCB:SetPoint("TOPLEFT", oocRow, "BOTTOMLEFT", 0, -10)
     hideOOCCB.OnChange = function(_, checked)
         gcdData().hideOOC = checked
@@ -245,12 +226,11 @@ local function buildGeneralPanel(parent)
     end
 
     -- ── Behaviour ───────────────────────────────────────────────────────────
-    local behaveHeader = sectionHeader(panel, hideOOCCB, -22, "Behaviour")
+    local behaveHeader = sectionHeader(panel, hideOOCCB, -22, "Behaviour",
+        "With the three mouse options below off, icons ignore the mouse and clicks pass through to whatever is behind them.")
 
     local cancelCB = createCheckbox(panel, "Cross out cancelled casts", 320,
-        "A cast you interrupt, move out of, or have kicked keeps its icon and "
-            .. "gets a red cross over it, so a clipped cast is still visible in "
-            .. "the history.")
+        "Interrupted, moved or kicked casts keep their icon with a red cross over it.")
     cancelCB:SetPoint("TOPLEFT", behaveHeader, "BOTTOMLEFT", 0, -12)
     cancelCB.OnChange = function(_, checked)
         gcdData().showCancel = checked
@@ -258,8 +238,7 @@ local function buildGeneralPanel(parent)
     end
 
     local tooltipCB = createCheckbox(panel, "Show a tooltip on hover", 320,
-        "Hovering an icon shows the spell's tooltip. Test icons have no spell "
-            .. "behind them, so they never show one.")
+        "Hovering an icon shows the spell's tooltip.")
     tooltipCB:SetPoint("TOPLEFT", cancelCB, "BOTTOMLEFT", 0, -8)
     tooltipCB.OnChange = function(_, checked)
         gcdData().tooltips = checked
@@ -267,8 +246,7 @@ local function buildGeneralPanel(parent)
     end
 
     local pauseCB = createCheckbox(panel, "Pause the track while hovering", 320,
-        "Holds everything still while the mouse is on an icon, then carries on "
-            .. "from where it stopped rather than jumping ahead to catch up.")
+        "Pauses the track while the mouse is on an icon, then resumes where it stopped.")
     pauseCB:SetPoint("TOPLEFT", tooltipCB, "BOTTOMLEFT", 0, -8)
     pauseCB.OnChange = function(_, checked)
         gcdData().pauseOnHover = checked
@@ -276,21 +254,13 @@ local function buildGeneralPanel(parent)
     end
 
     local clickCB = createCheckbox(panel, "Ctrl+Alt click an icon to block it", 320,
-        "Adds that spell to the blocklist on the spot, which is quicker than "
-            .. "looking its ID up.")
+        "Adds that spell to the blocklist, without looking up its ID.")
     clickCB:SetPoint("TOPLEFT", pauseCB, "BOTTOMLEFT", 0, -8)
     clickCB.OnChange = function(_, checked)
         gcdData().clickBlock = checked
         apply()
     end
 
-    local mouseNote = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    mouseNote:SetPoint("TOPLEFT", clickCB, "BOTTOMLEFT", 0, -8)
-    mouseNote:SetWidth(330)
-    mouseNote:SetJustifyH("LEFT")
-    mouseNote:SetText("With all three of these off the icons stop taking the mouse, "
-        .. "so clicks pass straight through to whatever is behind them.")
-    UI.tint(mouseNote, C.textDim)
 
     local function refreshPanel()
         local d = gcdData()
@@ -331,14 +301,12 @@ local function buildAppearancePanel(parent)
     masqueNote:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -8)
     masqueNote:SetWidth(330)
     masqueNote:SetJustifyH("LEFT")
-    masqueNote:SetText("Masque is skinning these icons, so it owns the zoom and the "
-        .. "border below. Turn the \"GCD Tracker\" group off in Masque to get them back.")
+    masqueNote:SetText("Masque is skinning these icons, so it controls the zoom and border. Turn off the \"GCD Tracker\" group in Masque to use these.")
     UI.tint(masqueNote, C.textDim)
     masqueNote:Hide()
 
     local zoomCB = createCheckbox(panel, "Zoom icons", 300,
-        "Crops the border baked into the edge of every icon file, so the art "
-            .. "fills the square instead of sitting inside a grey frame.")
+        "Crops the border built into icon art so the art fills the square.")
     zoomCB:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -12)
     zoomCB.OnChange = function(_, checked)
         gcdData().zoom = checked
@@ -346,8 +314,7 @@ local function buildAppearancePanel(parent)
     end
 
     local borderCB = createCheckbox(panel, "Border around each icon", 300,
-        "A thin outline per icon. Pairs with zoom: the cropped art gets a clean "
-            .. "edge of your own instead of the one from the file.")
+        "A thin outline per icon. Pairs well with zoom.")
     borderCB:SetPoint("TOPLEFT", zoomCB, "BOTTOMLEFT", 0, -8)
     borderCB.OnChange = function(_, checked)
         gcdData().border = checked
@@ -371,8 +338,7 @@ local function buildAppearancePanel(parent)
     local fadeHeader = sectionHeader(panel, borderColorRow, -22, "Fading")
 
     local fadeCB = createCheckbox(panel, "Fade out at the end of the track", 320,
-        "An icon leaving the last slot fades as it goes, rather than vanishing "
-            .. "the moment it passes the edge.")
+        "Icons fade out as they leave the last slot instead of vanishing.")
     fadeCB:SetPoint("TOPLEFT", fadeHeader, "BOTTOMLEFT", 0, -12)
     fadeCB.OnChange = function(_, checked)
         gcdData().fade = checked
@@ -380,8 +346,7 @@ local function buildAppearancePanel(parent)
     end
 
     local fadeInCB = createCheckbox(panel, "Fade in on arrival", 320,
-        "A new icon takes a fraction of a second to reach full opacity instead "
-            .. "of appearing outright.")
+        "New icons fade in quickly instead of appearing instantly.")
     fadeInCB:SetPoint("TOPLEFT", fadeCB, "BOTTOMLEFT", 0, -8)
     fadeInCB.OnChange = function(_, checked)
         gcdData().fadeIn = checked
@@ -392,8 +357,7 @@ local function buildAppearancePanel(parent)
     local bgHeader = sectionHeader(panel, fadeInCB, -22, "Background")
 
     local bgCB = createCheckbox(panel, "Show a background behind the track", 320,
-        "Fills the whole track, including the slots nothing has reached yet. "
-            .. "Useful for placing it; most setups leave it off.")
+        "Fills the whole track, including empty slots. Useful for placing it.")
     bgCB:SetPoint("TOPLEFT", bgHeader, "BOTTOMLEFT", 0, -12)
     bgCB.OnChange = function(_, checked)
         gcdData().backdrop = checked
@@ -413,12 +377,10 @@ local function buildAppearancePanel(parent)
         set = function(v) gcdData().backdropOpacity = v end,
     })
     attachTooltip(bgOpRow.stepper, "Background opacity",
-        "Stacks with the combat opacity settings on the General tab rather than "
-            .. "replacing them.")
+        "Stacks with the combat opacity settings on the General tab.")
 
     local emptyCB = createCheckbox(panel, "Hide the background while empty", 320,
-        "The background only exists while there is something on the track, so "
-            .. "nothing is left sitting on your screen between pulls.")
+        "Only shown while there's something on the track.")
     emptyCB:SetPoint("TOPLEFT", bgOpRow, "BOTTOMLEFT", 0, -10)
     emptyCB.OnChange = function(_, checked)
         gcdData().hideEmpty = checked
@@ -463,11 +425,8 @@ local function spellName(id)
 end
 
 local BLOCKLIST_DESC = {
-    "Spells on this list never get an icon. It starts empty — everything you "
-        .. "cast shows up until you say otherwise.",
-    "Worth knowing: a few abilities fire a cast event per shot or per hit rather "
-        .. "than once — ranged auto-attacks especially. If one of those is "
-        .. "crowding the track out, this is where to silence it.",
+    "Spells on this list never get an icon. Empty by default.",
+    "Block per-shot spells (e.g. Auto Shot) that crowd the track.",
 }
 
 -- Set by the panel builder so an icon ctrl+alt clicked in the world updates the
@@ -482,13 +441,7 @@ local function buildBlocklistPanel(parent)
     header:SetText("Blocklist")
     UI.tint(header, C.red)
 
-    -- A FontString has no scripts to hook, so the header's hover help goes on an
-    -- invisible frame laid over it.
-    local hint = CreateFrame("Frame", nil, panel)
-    hint:SetPoint("TOPLEFT",     header, "TOPLEFT",     0, 0)
-    hint:SetPoint("BOTTOMRIGHT", header, "BOTTOMRIGHT", 0, 0)
-    hint:EnableMouse(true)
-    attachTooltip(hint, "Blocklist", BLOCKLIST_DESC)
+    UI.infoIcon(header, BLOCKLIST_DESC)
 
     local addWrap = CreateFrame("Frame", nil, panel, "BackdropTemplate")
     addWrap:SetSize(80, 22)
@@ -506,9 +459,7 @@ local function buildBlocklistPanel(parent)
     addWrap:SetScript("OnEnter", function() UI.tintBorder(addWrap, C.red) end)
     addWrap:SetScript("OnLeave", function() UI.tintBorder(addWrap, C.tabBorder) end)
     attachTooltip(addWrap, "Spell ID",
-        "The numeric ID of the spell, as shown on Wowhead. Ctrl+Alt clicking an "
-            .. "icon on the track adds it without the lookup, which is usually "
-            .. "the easier way in.")
+        "The spell's numeric ID (as on Wowhead). Ctrl+Alt clicking an icon on the track adds it faster.")
 
     local addBtn   = flatButton(panel, "Add", 60, 22)
     local clearBtn = flatButton(panel, "Clear list", 90, 22)

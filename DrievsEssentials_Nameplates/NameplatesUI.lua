@@ -67,6 +67,12 @@ local function targetData()
     return t.target
 end
 
+local function indicatorData()
+    local t = npData()
+    t.threatIndicator = t.threatIndicator or {}
+    return t.threatIndicator
+end
+
 local function iconData(key)
     local t = npData()
     t.icons = t.icons or {}
@@ -99,6 +105,12 @@ end
 local function setIconPreview(on)
     local NP = addon.Nameplates
     if NP and NP.SetIconPreview then NP.SetIconPreview(on) end
+end
+
+-- And the threat indicators, played through on every plate on screen.
+local function setThreatPreview(on)
+    local NP = addon.Nameplates
+    if NP and NP.SetThreatPreview then NP.SetThreatPreview(on) end
 end
 
 local function mediaList(kind, fallback)
@@ -193,14 +205,18 @@ local function newForm(panel, insetX, insetY)
         self:place(h, 20)
         h:SetText(text)
         UI.tint(h, C.red)
-        if desc then
-            local d = self.panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-            d:SetPoint("TOPLEFT", h, "BOTTOMLEFT", 0, -4)
-            d:SetWidth(ROW_W); d:SetJustifyH("LEFT")
-            d:SetText(desc)
-            UI.tint(d, C.textGrey)
-            self.last = d
-        end
+        -- The section's explanation goes in an (i) beside it, never under it.
+        UI.infoIcon(h, desc)
+        return h
+    end
+
+    -- A smaller heading inside a section, for a group of controls that belong
+    -- under the header above it rather than beside it.
+    function form:subheader(text, desc)
+        local h = self.panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        self:place(h, 12)
+        h:SetText(text)
+        UI.infoIcon(h, desc)
         return h
     end
 
@@ -331,10 +347,9 @@ end
 -- and takes a function for the per-element blocks — theirs is the general block,
 -- so it changes as that one is edited.
 local FONT_TIP =
-    "Any font registered with LibSharedMedia by this or another addon."
+    "Any font registered with LibSharedMedia."
 local SHADOW_TIP =
-    "Only visible once one of the shadow offsets below is non-zero — at no offset "
-    .. "the shadow sits directly behind the text and is drawn as nothing at all."
+    "Only visible once a shadow offset below is non-zero."
 
 local function fontLabels(prefix)
     if not prefix then
@@ -377,8 +392,7 @@ local function fontBlock(form, prefix, get, defaults, opts)
     -- per-element block that is the general one's.
     if not opts.skipColor then
         local colorDesc = opts.colorDesc
-            or "Paints the text this colour. Left unticked it keeps whatever "
-                .. "colour it already had."
+            or "Paints the text this colour. Unticked, it keeps its existing colour."
         form:check(L[4],
             function() return F.ColorEnabled(get(), def()) end,
             function(v) get().colorEnabled = v end, nil, colorDesc)
@@ -489,17 +503,17 @@ local function totControls(form, ctx)
     form:check("Show each unit's current target",
         function() return blk().totEnabled end,
         function(v) blk().totEnabled = v end, nil,
-        "There is no event for a mob changing target, so this is read ten times a second per plate. It costs nothing while it is switched off.")
+        "Shows who each unit is attacking. Checked ten times a second per plate; costs nothing while off.")
     if ctx.general then
         form:dropdown("Show it on", TOT_UNIT_FILTERS,
             function() return blk().totUnits or "all" end,
             function(v) blk().totUnits = v end, 170,
-            "Narrows the line to one of the two unit types — \"which of these is on the healer\" is usually a question about the mobs, and \"who is that one swinging at\" a question about the players.\n\nThese are the same two the tabs are named for, so a friendly player counts as Enemy Player and a friendly NPC as Enemy NPC, the way every other per-unit-type setting in here works. A unit type given settings of its own on its own tab ignores this and answers with its own switch above. The test button ignores it too, so you can still style the line against whatever is on screen.")
+            "Limits the line to one unit type. Friendly players count as Enemy Player and friendly NPCs as Enemy NPC.\nA unit type with its own settings on its tab ignores this. The test button ignores it too.")
     end
     form:check("Target of target uses its own font",
         function() return blk().totFontEnabled end,
         function(v) blk().totFontEnabled = v end, nil,
-        "A picker with its box unticked is ignored, and keeps whatever you left it on for next time.")
+        "An unticked picker is ignored but keeps its value for next time.")
     -- The tick box above governs the face alone, so this block is passed no
     -- fallback of its own: everything but the typeface is this line's whether the
     -- box is on or off.
@@ -510,42 +524,40 @@ local function totControls(form, ctx)
         -- No colour row: "Colour by" below is this line's colour setting, and a
         -- second one in the block would be two controls fighting over one string.
         skipColor = true,
-        outlineDesc = "Its own, not the general one: this line sits over the world rather than on a coloured bar, so what it takes to stay readable is a different question.",
-        offsetDesc = "Nudges in screen directions rather than mirrored ones: +X is right on both sides. Applied to the corner the name hangs off rather than to the text, so it keeps growing the same way wherever you put it.",
+        outlineDesc = "Separate from the general outline, since this text sits over the world rather than on a bar.",
+        offsetDesc = "+X is right on both sides. Moves the corner the name hangs from, so it keeps growing the same way.",
     })
     form:stepper("Opacity", 10, 100,
         function() return blk().totAlpha end,
         function(v) blk().totAlpha = v end, "%", 5,
-        "Fades the name only — the bar keeps its own. It's on top of whatever the plate is already at, so a faded nameplate still takes this with it.")
+        "Fades the name only; the bar has its own opacity. Stacks with the plate's own opacity.")
     form:dropdown("Corner", TOT_ANCHORS,
         function() return blk().totAnchor or "bottomRight" end,
-        function(v) blk().totAnchor = v end, 170)
+        function(v) blk().totAnchor = v end, 170,
+        "The name grows inward from this corner, staying flush with it. It sits below the cast bar if there is one.")
     form:dropdown("Colour by", TOT_COLOR_MODES,
         function() return blk().totColorMode or "class" end,
         function(v) blk().totColorMode = v end, 170,
-        "One of them, never a mix. Class colour is the one that says a person is being hit rather than another NPC, before you've read the name; health is the one that says how hurt it is. Anything without a class colour to take — which is most targets — falls back to the custom colour below.")
-    form:note("\"Draining across the name\" turns the name itself into the bar: it greys out from the right as health is lost, and what's left of it carries the green-to-red colour for whatever is left. The cut lands wherever the health does, mid-letter included — it isn't stepping a letter at a time.")
+        "Class colour shows a player is being hit; health shows how hurt the target is. Anything without a class colour uses the custom colour.\n\"Draining across the name\" makes the name itself the bar: it greys out from the right as health is lost.")
     form:color("Custom colour", swatch("totColor", 0.80, 0.80, 0.80),
-        "Used outright in Custom, and as the fallback in Class for everything that isn't a player.")
+        "Used in Custom mode, and as the fallback in Class mode for non-players.")
     form:color("Health colour at full", swatch("totRampFull", 0.00, 1.00, 0.00),
-        "The top of the ramp, used by whichever of the name and the bar you've set to health.")
+        "The top of the ramp. All three health colours are shared by the name and the bar.")
     form:color("Health colour at half", swatch("totRampMid", 1.00, 1.00, 0.00),
-        "The ramp fades to this on the way down and off it on the way to empty. It exists because a straight green-to-red fade spends the middle of its range in a muddy olive — set this to the halfway blend of the other two and you get that single fade back.")
+        "The ramp's midpoint. Avoids the muddy olive a straight green-to-red fade gives halfway.")
     form:color("Health colour at empty", swatch("totRampEmpty", 1.00, 0.00, 0.00),
         "The bottom of the ramp.")
     form:color("Drained colour", swatch("totSpentColor", 0.35, 0.35, 0.35),
-        "What the spent part of the name is left wearing in the draining mode. Dim rather than invisible out of the box — it's still a name, and half of one is no use — but it's yours to take as far as you like.")
-    form:note("The three health colours drive the name and the bar both, wherever either of them is set to colour by health, so the two can't drift apart into different-looking ramps.")
-    form:note("The name is pinned by whichever of its ends is nearest the corner you pick — the right end on the right, the left end on the left — so it grows inwards along the plate and stays flush with that corner however long it is. The nudges move the corner rather than the text, so it keeps growing the same way wherever you put it, and +X is rightwards on both sides. It sits below the cast bar where there is one, so a cast never slides out over it.")
+        "Colour of the drained part of the name in draining mode.")
 
     form:check("Show a health bar for it too",
         function() return blk().totBarEnabled end,
         function(v) blk().totBarEnabled = v end, nil,
-        "How hurt whatever it's hitting is.")
+        "How hurt whatever it's hitting is. A bar rather than a number, since health outside your group is only known as a percentage.")
     form:check("Colour the bar by how much health is left",
         function() return blk().totBarGradient ~= false end,
         function(v) blk().totBarGradient = v end, nil,
-        "Green at full, yellow at half, red at empty — the ramp every health bar in the game uses, so it reads without being learned. Untick it and the bar takes the name's colour instead, which is what ties the two together as one element.")
+        "Green at full, yellow at half, red at empty. Unticked, the bar uses the name's colour.")
     form:media("Bar texture", "statusbar", "Blizzard",
         function() return blk().totBarTexture end,
         function(v) blk().totBarTexture = v end)
@@ -554,25 +566,26 @@ local function totControls(form, ctx)
         function(v) blk().totBarHeight = v end, "px")
     form:stepper("Bar width", 0, 400,
         function() return blk().totBarWidth end,
-        function(v) blk().totBarWidth = v end, "px", 5)
+        function(v) blk().totBarWidth = v end, "px", 5,
+        "0 matches the name's width. Any other value is a fixed width.")
     form:dropdown("Bar sits", TOT_BAR_PLACEMENTS,
         function() return blk().totBarPlacement or "below" end,
-        function(v) blk().totBarPlacement = v end, 150)
+        function(v) blk().totBarPlacement = v end, 150,
+        "Which side of the name the bar starts on, before any nudges.")
     form:stepper("Bar nudge X", -150, 150,
         function() return blk().totBarX end,
-        function(v) blk().totBarX = v end, "px")
+        function(v) blk().totBarX = v end, "px", nil,
+        "Moves the bar on its own; the name's nudges don't move it.")
     form:stepper("Bar nudge Y", -150, 150,
         function() return blk().totBarY end,
-        function(v) blk().totBarY = v end, "px")
-    form:note("A bar width of 0 makes the bar exactly as wide as the name, re-measured as the name changes — so it reads as part of the name rather than as its own element. Any other value is a fixed width. Either way the bar's outer end lines up with the name's, on whichever corner you've put them.")
-    form:note("The bar hangs off the same corner as the name rather than off the name itself, so the two nudge pairs move them separately — nudging the name leaves the bar where it is. Above/below decides which side of the name's resting line the bar starts on; once you've moved either of them, that's where it began rather than where they've ended up.")
-    form:note("Health for anything outside your group is reported as a percentage rather than in hit points, which is why this is a bar and never a number — the fraction is the part that's true either way.")
+        function(v) blk().totBarY = v end, "px", nil,
+        "Moves the bar on its own; the name's nudges don't move it.")
 
     if ctx.general then
         form:button("Test it for 20 seconds", function()
             local NP = addon.Nameplates
             if NP and NP.TestTargetOfTarget then NP.TestTargetOfTarget() end
-        end, "Puts the name and its bar on every nameplate around you for twenty seconds, reading \"testmode\", with the health draining from full to empty so the whole colour ramp goes past. It ignores every switch above — a unit type's own included — so it shows you something whether or not you've turned them on yet, and it keeps running with this window closed, which is the only way to see where this sits while you're actually playing.")
+        end, "Shows the name and bar on every nameplate around you for 20 seconds, draining from full to empty. Ignores every switch above and keeps running with this window closed.")
     end
 end
 
@@ -594,15 +607,14 @@ end
 -- settings either side of them; the icons were a tab of their own, on a module
 -- bar that had no room left for one.
 local function appearanceContent(form)
-    form:header("Nameplates",
-        "Replaces Blizzard's nameplates with this addon's own, the way Plater does: the game keeps handling positioning and click-targeting, everything drawn on top is ours.")
+    form:header("Nameplates")
 
     form:check("Enable Nameplates",
         function() return npData().enabled end,
         function(v) npData().enabled = v end,
         function() apply(); UI.RefreshTabDots() end)
 
-    form:header("Appearance", "Shared by every nameplate. Bar textures come from LibSharedMedia, so anything a media pack you have installed adds shows up here automatically.")
+    form:header("Appearance")
     form:media("Health bar texture", "statusbar", "Blizzard",
         function() return gen().texture end,
         function(v) gen().texture = v end)
@@ -620,22 +632,22 @@ local function appearanceContent(form)
         function() return gen().alpha end,
         function(v) gen().alpha = v end, "%", 5)
 
-    form:header("Border", "The outline drawn around every health bar. The one the Target tab can put around the plate you have targeted is a separate setting, on that tab.")
+    form:header("Border")
     form:stepper("Border thickness", 0, 5,
         function() return gen().borderSize end,
         function(v) gen().borderSize = v end, "px")
     form:color("Border color", function() gen().borderColor = gen().borderColor or { 0, 0, 0 }; return gen().borderColor end)
 
-    form:header("Fade bystanders", "Dims everything that isn't actually fighting you or your group, so the pull you're in stands out from whatever else is going on around it. Your current target is never dimmed.")
+    form:header("Fade bystanders")
     form:check("Fade nameplates not in combat with me",
         function() return gen().dimInactive end,
         function(v) gen().dimInactive = v end, nil,
-        "A mob is counted as fighting you if you're on its threat table, or — where the game won't say — if it's swinging at you, your pet, or someone in your group.")
+        "Counts as fighting you if you're on its threat table, or it's attacking you, your pet or your group.")
     form:stepper("Faded opacity", 5, 100,
         function() return gen().inactiveAlpha end,
         function(v) gen().inactiveAlpha = v end, "%", 5)
 
-    form:header("Hover highlight", "Lightens the health bar of whichever unit the cursor is over, so you can see what you're about to click in a packed pull. Pointing at the mob itself counts, not only at its nameplate.")
+    form:header("Hover highlight")
     form:check("Highlight the nameplate under the mouse",
         function() return gen().hoverHighlight ~= false end,
         function(v) gen().hoverHighlight = v end)
@@ -649,26 +661,23 @@ end
 -- one undifferentiated wall unless the thing each is about is named above it.
 local function fontsContent(form)
     form:header("All text",
-        "The font every string on a plate uses unless it has been given one of its own below. Fonts come from LibSharedMedia, so anything a media pack you have installed adds shows up here automatically.")
+        "The font for every text on a plate. Each text below can use its own font instead; anything left alone comes from this one.")
     local PLATE_COLOR_NOTE =
-        "Paints the text this colour. Left unticked it keeps whatever colour it "
-        .. "already had — and a class-coloured name keeps its class colour either "
-        .. "way, since that is decided per unit rather than here."
+        "Paints the text this colour. Unticked, it keeps its existing colour. Class-coloured names keep their class colour either way."
     fontBlock(form, nil, genFont, nil, {
         sizeMin = 6, sizeMax = 24,
         colorDesc = PLATE_COLOR_NOTE,
-        offsetDesc = "Nudges every string on a plate that hasn't been given an offset of its own. Each unit type's own name and health-text nudges are added on top of this.",
+        offsetDesc = "Moves every plate text that has no offset of its own. Each unit type's name and health-text nudges add on top.",
     })
 
     -- Checkbox plus block rather than a "same as general" entry in the font list:
     -- that list is LibSharedMedia's, every entry renders itself in the font it
     -- names, and a sentinel row would have nothing to render with.
     local PER_TEXT_FONT_NOTE =
-        "A block with its box unticked is ignored, and keeps whatever you left it on for next time."
-    form:note("Each of the four below can be given a font of its own instead of the one above. Anything you leave alone still comes from that one, so a typeface on its own doesn't drag the size and outline with it.")
+        "An unticked block is ignored but keeps its values for next time."
 
     form:header("Name",
-        "The unit's name, wherever the tab for its unit type has placed it.")
+        "The unit's name.")
     form:check("Name uses its own font",
         function() return gen().nameFontEnabled end,
         function(v) gen().nameFontEnabled = v end, nil, PER_TEXT_FONT_NOTE)
@@ -677,7 +686,7 @@ local function fontsContent(form)
           colorDesc = PLATE_COLOR_NOTE })
 
     form:header("Health text",
-        "The number on the bar, in whichever of the formats the unit type's own tab is set to.")
+        "The health number on the bar.")
     form:check("Health text uses its own font",
         function() return gen().healthFontEnabled end,
         function(v) gen().healthFontEnabled = v end, nil, PER_TEXT_FONT_NOTE)
@@ -686,7 +695,7 @@ local function fontsContent(form)
           colorDesc = PLATE_COLOR_NOTE })
 
     form:header("Level",
-        "The level beside the name, and the \"+\" that stands in for it on anything too far above you for the game to state one.")
+        "The level beside the name, or \"+\" for units too high for the game to show.")
     form:check("Level text uses its own font",
         function() return gen().levelFontEnabled end,
         function(v) gen().levelFontEnabled = v end, nil, PER_TEXT_FONT_NOTE)
@@ -695,7 +704,7 @@ local function fontsContent(form)
           colorDesc = PLATE_COLOR_NOTE })
 
     form:header("Guild name",
-        "The <Guild> line under an enemy player's name, where the Enemy Player tab has it switched on.")
+        "The <Guild> line under an enemy player's name.")
     form:check("Guild name uses its own font",
         function() return gen().guildFontEnabled end,
         function(v) gen().guildFontEnabled = v end, nil, PER_TEXT_FONT_NOTE)
@@ -704,7 +713,7 @@ local function fontsContent(form)
           colorDesc = PLATE_COLOR_NOTE })
 
     form:header("Cast bar spell name",
-        "What the unit is casting, written along its cast bar. Left unticked this text is sized to the height of that bar and takes everything else from the font above; ticking the box hands the size to the block as well, so a bar-sized name is what you give up for a font of its own.")
+        "The spell name on the cast bar. Unticked, it's sized to the bar and uses the font above; ticked, this block sets the size too.")
     form:check("Cast bar spell name uses its own font",
         function() return gen().castFontEnabled end,
         function(v) gen().castFontEnabled = v end, nil, PER_TEXT_FONT_NOTE)
@@ -713,7 +722,7 @@ local function fontsContent(form)
           colorDesc = PLATE_COLOR_NOTE })
 
     form:header("Interrupt flash",
-        "The word across the cast bar of a cast that was kicked, for as long as the flash lasts. Sized to the bar the same way the spell name is, and the same trade applies. The bar's own colour during the flash is a separate setting, on each unit type's Cast Bar page.")
+        "The word on a kicked cast's bar during the flash. Sized like the spell name. The flash colour is on each unit type's Cast Bar page.")
     form:check("Interrupt flash uses its own font",
         function() return gen().castInterruptFontEnabled end,
         function(v) gen().castInterruptFontEnabled = v end, nil, PER_TEXT_FONT_NOTE)
@@ -723,29 +732,28 @@ local function fontsContent(form)
 end
 
 local function totContent(form)
-    form:header("Target of target",
-        "Writes whoever a unit is currently swinging at under the bottom right corner of its plate — on every nameplate, not just the one you have targeted, since \"which of these is on the healer\" is a question about the mobs you aren't looking at.")
+    form:header("Target of target")
     totControls(form, { blk = gen, general = true })
 end
 
 local function engineContent(form)
-    form:header("Engine", "These drive Blizzard's own nameplate CVars. The game refuses CVar changes during combat, so anything changed mid-fight is applied the moment you drop out of it.")
+    form:header("Engine", "These set Blizzard's nameplate CVars. Changes made in combat apply when combat ends.")
     form:check("Show enemy nameplates",
         function() return gen().showEnemies end,
         function(v) gen().showEnemies = v end)
     form:check("Show friendly player nameplates",
         function() return gen().showFriendlyPlayers end,
         function(v) gen().showFriendlyPlayers = v end, nil,
-        "Drawn with the Enemy Player layout. Players you can't attack are name-only by default — untick \"Show only their name\" on the Enemy Player tab for the full bar.")
+        "Drawn with the Enemy Player layout. Players you can't attack are name-only by default (see the Enemy Player tab).")
     form:check("Show friendly NPC nameplates",
         function() return gen().showFriendlyNPCs end,
         function(v) gen().showFriendlyNPCs = v end, nil,
-        "Drawn with the Enemy NPC layout. NPCs you can't attack are name-only by default — untick \"For NPCs I can't attack\" on the Enemy NPC tab for the full bar.")
+        "Drawn with the Enemy NPC layout. NPCs you can't attack are name-only by default (see the Enemy NPC tab).")
     form:check("Click through friendly nameplates",
         function() return gen().friendlyClickThrough end,
         function(v) gen().friendlyClickThrough = v end, nil,
-        { "Friendly nameplates stop taking clicks, so a party member's plate sitting over a mob can't steal the click meant for it — the click goes to whatever is behind the plate instead. The plates still show; you target friends by clicking their character or their raid frame.",
-          "Covers every friendly plate, NPCs included: the game sets this per reaction, not per unit kind. Changed mid-fight, it applies the moment you drop out of combat." })
+        { "Friendly nameplates ignore clicks, so a party member's plate can't steal a click meant for the mob behind it. Target friends by their character or raid frame.",
+          "Covers every friendly plate, NPCs included. Changed in combat, it applies when combat ends." })
     form:check("Always show nameplates (not only in combat)",
         function() return gen().showAll end,
         function(v) gen().showAll = v end)
@@ -761,31 +769,30 @@ local function engineContent(form)
     form:stepper("Click box padding X", -100, 100,
         function() return gen().clickPadX end,
         function(v) gen().clickPadX = v end, "px", 1,
-        { "Slack added either side of the widest bar to make the invisible click box, so clicks just off the end of a bar still land. Screen pixels, not bar pixels — it stays the same physical size whatever your interface scale.",
-          "Negative pulls the box in narrower than the bar instead, for plates packed side by side where the ends of one keep catching clicks meant for its neighbour." })
+        { "Extra click area on each side of the bar (the click box is the invisible targeting area). In screen pixels, so it ignores interface scale.",
+          "Negative makes the box narrower than the bar, for plates packed side by side." })
     form:stepper("Click box padding Y", -100, 100,
         function() return gen().clickPadY end,
         function(v) gen().clickPadY = v end, "px", 1,
-        { "The same above and below the bar — but this one also sets how far apart stacked nameplates sit, because the game spaces them by the click box rather than by the bar you see. At the default it's most of the gap: lower it to stack plates tighter, and the point where the name stops being clickable is roughly where to stop.",
-          "Negative carries on past that, taking the box inside the bar so plates stack closer than the bar is tall. Less and less of the bar takes clicks as it goes, and the box never collapses past 1px however far you take it." })
+        { "Extra click area above and below the bar. Also sets how far apart stacked plates sit: lower it to stack tighter.",
+          "Negative shrinks the box inside the bar, so plates stack closer than the bar is tall. The box never goes below 1px." })
     form:stepper("Click box offset Y", -50, 50,
         function() return gen().clickOffsetY end,
         function(v) gen().clickOffsetY = v end, "px", 1,
-        { "Shifts the click box up against the bar, so more of Padding Y sits above it than below — for clicking a plate by its name or the space over it. Positive is up. It moves padding from one side to the other rather than adding any, so stacking distance doesn't change.",
-          "The game decides where the box itself goes, so this works by lowering the bar inside it: the bar, its cast bar and its auras all sit this many pixels lower over the unit. Raise Padding Y alongside it for extra room on top rather than room taken from the bottom." })
+        { "Shifts the click box up, so more of Padding Y sits above the bar. Positive is up. Doesn't change stacking distance.",
+          "Works by lowering the bar, cast bar and auras inside the box by this many pixels." })
     form:button("Show Clickpad Area for 10s", function()
         local NP = addon.Nameplates
         if NP and NP.ShowClickPadArea then NP.ShowClickPadArea() end
-    end, "Shades the padding on every nameplate on screen for ten seconds: cyan is the slack the numbers above add, and the clear gap inside it is your health bar. The top and bottom bands are the ones that also set stacking distance. It keeps running with this window closed, which is the only way to judge it against real plates.", 200)
+    end, "Shades the click padding on every nameplate for 10 seconds: cyan is the padding, the gap inside is the health bar. Keeps running with this window closed.", 200)
     form:check("Keep nameplates the same size at any distance",
         function() return gen().constantSize ~= false end,
         function(v) gen().constantSize = v end, nil,
-        "The game shrinks distant nameplates on top of anything this addon does. This pins the game's distance scaling to 1, leaving the Scale settings here as the only thing sizing a plate. Unticking puts back the values you had before it was first ticked. The targeted plate's growth isn't part of this: it is the Target scale setting either way.")
+        "Turns off the game's distance scaling, so only the Scale settings here size a plate. Unticking restores your previous values.")
     form:check("Keep nameplates at the same opacity at any distance",
         function() return gen().constantAlpha ~= false end,
         function(v) gen().constantAlpha = v end, nil,
-        "The same again for fading. The game dims every plate that isn't your target — half opacity out of the box — and fades distant ones, and it does it underneath everything on this page, so mobs you're fighting still grey out the moment you target one of them even with the Fade settings turned off. This pins the game's own fading to 1, leaving the Fade settings here as the only thing dimming a plate. Unticking puts back the values you had before it was first ticked.")
-    form:note("The click area is the invisible box the game uses for targeting, separate from the bar you see. It tracks the widest bar on its own, following your width, height and scale settings; the two padding numbers are the slack added around that. Padding Y is worth knowing about even if clicking is fine — the game stacks nameplates by this box, not by the bar, so it and Vertical spacing multiply together to make the gap you actually see.")
+        "Turns off the game's own fading (non-target plates at half opacity, distant ones fainter), so only the Fade settings here dim a plate. Unticking restores your previous values.")
 end
 
 -- ── Enemy NPC / Enemy Player ─────────────────────────────────────────────────
@@ -824,12 +831,12 @@ local function unitAppearance(form, ctx)
     form:check(ctx.enableLabel,
         function() return grp(key).enabled end,
         function(v) grp(key).enabled = v end, nil,
-        "Switched off, these units keep Blizzard's own nameplates instead of being hidden.")
+        "Off: these units keep Blizzard's nameplates.")
     form:check(ctx.friendlyLabel,
         function() return grp(key).styleFriendly ~= false end,
         function(v) grp(key).styleFriendly = v end, nil,
-        { "Draws " .. ctx.friendlyNoun .. " with everything on this tab. Unticked, they keep Blizzard's own nameplates.",
-          "Not inside dungeons or raids: the game locks friendly nameplates there, and no addon can restyle them." })
+        { "Draws " .. ctx.friendlyNoun .. "with everything on this tab. Unticked, they keep Blizzard's nameplates.",
+          "Not in dungeons or raids: the game locks friendly nameplates there." })
 
     form:header("Size")
     form:stepper("Bar width", 40, 300,
@@ -848,16 +855,16 @@ local function unitAppearance(form, ctx)
     form:check("Show a line at the execute threshold",
         function() return grp(key).executeMarker end,
         function(v) grp(key).executeMarker = v end, nil,
-        "A thin line across the health bar at the percentage below, so you can see at a glance how close a target is to execute range.")
+        "A line across the health bar at the percentage below, to show execute range.")
     form:dropdown("Draw it", Data.EXECUTE_MARKER_MODES,
         function() return grp(key).executeMarkerMode or "overlay" end,
         function(v) grp(key).executeMarkerMode = v end, 170,
-        { "Over the health bar: the line is always on top of the bar, so you watch the health run down towards it.",
-          "Under the health bar: the line sits behind the health and in front of the bar's background, so the health covers it until the unit actually drops below the threshold. The line showing up means the unit is in range." })
+        { "Over: the line is always visible on top of the health.",
+          "Under: the health covers the line until the unit drops below the threshold." })
     form:check("Only show it once the unit is in range",
         function() return grp(key).executeMarkerInRangeOnly end,
         function(v) grp(key).executeMarkerInRangeOnly = v end, nil,
-        "Keeps the line hidden until the unit's health is at or below the threshold, then shows it, so the line appearing means the unit is in range. Works with either drawing option.")
+        "Hides the line until the unit's health reaches the threshold.")
     form:stepper("Threshold", 1, 99,
         function() return grp(key).executePercent end,
         function(v) grp(key).executePercent = v end, "% health", 1,
@@ -865,7 +872,7 @@ local function unitAppearance(form, ctx)
     form:stepper("Line thickness", 1, 6,
         function() return grp(key).executeMarkerWidth end,
         function(v) grp(key).executeMarkerWidth = v end, "px", 1,
-        "In screen pixels, so it stays exactly this wide whatever the bar's size or scale, and doesn't fatten when the unit is targeted.")
+        "In screen pixels, so it stays this wide at any bar size or scale.")
     form:stepper("Line opacity", 5, 100,
         function() return grp(key).executeMarkerAlpha end,
         function(v) grp(key).executeMarkerAlpha = v end, "%", 5,
@@ -875,15 +882,15 @@ local function unitAppearance(form, ctx)
     form:check("Soft glow either side of the line",
         function() return grp(key).executeMarkerGlow end,
         function(v) grp(key).executeMarkerGlow = v end, nil,
-        "A faint fade out from both sides of the line, the way Plater draws it.")
+        "A soft fade out from both sides of the line.")
     form:stepper("Glow width", 1, 12,
         function() return grp(key).executeMarkerGlowWidth end,
         function(v) grp(key).executeMarkerGlowWidth = v end, "px", 1,
-        "How far the glow reaches out on each side of the line, in screen pixels.")
+        "How far the glow reaches on each side, in screen pixels.")
     form:stepper("Glow strength", 5, 100,
         function() return grp(key).executeMarkerGlowAlpha end,
         function(v) grp(key).executeMarkerGlowAlpha = v end, "%", 5,
-        "How bright the glow is where it meets the line, as a share of the line's own opacity. It fades to nothing at its outer edge.")
+        "Glow brightness at the line, as a share of the line's opacity. Fades to nothing at the edge.")
 end
 
 local function unitNameLevel(form, ctx)
@@ -898,7 +905,7 @@ local function unitNameLevel(form, ctx)
     form:dropdown("Position", namePlacementOptions(),
         function() return grp(key).namePlacement or "aboveLeft" end,
         function(v) grp(key).namePlacement = v end, 170,
-        "Inner places the name on the bar itself. Below sits where the cast bar goes, so nudge one of them clear if you use both.")
+        "Inner puts the name on the bar. Below is where the cast bar goes, so nudge one clear if you use both.")
     form:stepper("Nudge X", -150, 150,
         function() return grp(key).nameX end,
         function(v) grp(key).nameX = v end, "px")
@@ -911,15 +918,15 @@ local function unitNameLevel(form, ctx)
     form:check("Show level",
         function() return grp(key).showLevel end,
         function(v) grp(key).showLevel = v end, nil,
-        "Skull-level mobs show the lowest they could be with a \"+\" — the game won't give an exact number for anything that far above you.")
+        "Skull-level mobs show their minimum level with a \"+\".")
     form:stepper("Level font size", 6, 24,
         function() return grp(key).levelSize end,
         function(v) grp(key).levelSize = v end, nil, nil,
-        "Its own size, set apart from the name's — the two used to share one, so the level could only be resized by resizing the name with it. The rest of its font (typeface, outline, colour, shadow) is on the General tab, under \"Level text uses its own font\".")
+        "The level's own size. The rest of its font is on the General tab, under \"Level text uses its own font\".")
     form:dropdown("Level position", namePlacementOptions(),
         function() return grp(key).levelPlacement or "aboveRight" end,
         function(v) grp(key).levelPlacement = v end, 170,
-        "The same nine anchors the name uses, chosen independently of it — so the two can share the strip above the bar at opposite ends, or the level can sit on the bar or below it. The name only gives up room for the level while the two are on the same row. Below is also where the cast bar goes, so nudge one clear of the other if you use both.")
+        "Where the level sits, set separately from the name. Below is where the cast bar goes, so nudge one clear if you use both.")
     form:stepper("Level nudge X", -150, 150,
         function() return grp(key).levelX end,
         function(v) grp(key).levelX = v end, "px")
@@ -940,7 +947,7 @@ local function unitHealthText(form, ctx)
         function() return grp(key).showHealthText end,
         function(v) grp(key).showHealthText = v end)
     local HEALTH_NUDGE_NOTE =
-        "The nudge is applied on top of the slot's edge of the bar, so you can sit the text just off the end of the bar or lift it above."
+        "Offset from the slot's edge of the bar."
     -- One format and one nudge pair per slot, left to right as they sit on the
     -- bar. Each slot's keys come off Data's list, so the page can't offer a slot
     -- the engine doesn't draw.
@@ -948,8 +955,8 @@ local function unitHealthText(form, ctx)
         form:dropdown(slot.label .. " text", healthFormatOptions(),
             function() return grp(key)[slot.format] or "none" end,
             function(v) grp(key)[slot.format] = v end, 140,
-            { "What the " .. slot.label:lower() .. " of the bar shows. Each option is written the way it will appear on the bar; Hidden leaves this spot empty.",
-              "The name sits on the left of the bar by default, so move it (Name and level > Position) before putting health text there too." })
+            { "What the " .. slot.label:lower() .. "of the bar shows. Hidden leaves it empty.",
+              "The name sits on the left by default, so move it (Name and level > Position) before putting health text there." })
         form:stepper(slot.label .. " nudge X", -100, 100,
             function() return grp(key)[slot.x] end,
             function(v) grp(key)[slot.x] = v end, "px", nil, HEALTH_NUDGE_NOTE)
@@ -977,19 +984,19 @@ local function unitCastBar(form, ctx)
     form:check("Show spell name",
         function() return grp(key).castShowName end,
         function(v) grp(key).castShowName = v end, nil,
-        "Its typeface, size and colour are on the General tab under Fonts, as \"Cast bar spell name\" — left alone it is drawn in the general font at whatever size fits the bar's height.")
+        "Its font is on the General tab under Fonts, as \"Cast bar spell name\". Otherwise it uses the general font, sized to the bar.")
     form:check("Show remaining cast time",
         function() return grp(key).castShowTimer end,
         function(v) grp(key).castShowTimer = v end)
     form:check("Flash the bar when a cast is interrupted",
         function() return grp(key).castShowInterrupt end,
         function(v) grp(key).castShowInterrupt = v end, nil,
-        { "A kicked cast and a finished one both just stop being drawn, so without this there is nothing on the plate that says which of the two happened. The bar holds its place in the interrupted colour with the word across it instead of vanishing.",
-          "The word itself is the client's own — whatever your locale calls an interrupted cast. Its font is on the General tab under Fonts, as \"Interrupt flash\"." })
+        { "Keeps the bar in the interrupted colour with the word across it, so you can tell a kicked cast from a finished one.",
+          "The word is the game's own, in your language. Its font is on the General tab under Fonts, as \"Interrupt flash\"." })
     form:stepper("Interrupt flash lasts", 0.1, 5,
         function() return grp(key).castInterruptHold end,
         function(v) grp(key).castInterruptHold = v end, "seconds", 0.1,
-        "How long the flash sits there before the bar clears, fade included: it spends the last of this fading out rather than blinking off, so this stays the answer to when it is gone. A new cast from the same unit clears it early whatever this is set to — what is being cast now is worth more than a note about what stopped.")
+        "How long the flash lasts, fade included. A new cast from the same unit clears it early.")
     form:color("Cast color", function()
         local g = grp(key); g.castColor = g.castColor or { 0.90, 0.70, 0.15 }; return g.castColor
     end)
@@ -998,18 +1005,16 @@ local function unitCastBar(form, ctx)
     end)
     form:color("Interrupted color", function()
         local g = grp(key); g.castInterruptColor = g.castInterruptColor or { 0.85, 0.15, 0.15 }; return g.castInterruptColor
-    end, "What the bar wears for the length of the flash. Its own colour rather than a fixed red, since the other two cast colours are yours to set and one hardcoded among them would be the odd one out.")
+    end, "The bar's colour during the flash.")
 end
 
 local function unitTot(form, ctx)
     local key = ctx.key
-    form:header("Target of target",
-        "Whoever this unit type is currently swinging at, written under the corner of its plate. The settings for it live on the General tab and cover every plate at once; what follows is this unit type's own copy of them, for when the mobs and the players want different answers.")
+    form:header("Target of target")
     form:check("Give " .. ctx.title .. " plates their own target of target settings",
         function() return grp(key).totOverride end,
         function(v) grp(key).totOverride = v end, nil,
-        "Everything below is ignored until this is ticked, and the General tab's settings are what these plates use.\n\n"
-        .. "The copy is taken from the General tab the first time you open this page, so ticking this changes nothing until you move something under it. It is taken ONCE: later changes over there are not carried across, which is the whole difference between an override and a second copy of the same thing. Unticking hands the general settings back and keeps this copy for next time.")
+        "Ignored until ticked; these plates use the General tab's settings.\nTicking copies the General tab's settings once. Later changes there aren't carried over. Unticking returns to the general settings and keeps this copy.")
     totControls(form, { blk = function() return Data.TotOverrideBlock(grp(key), gen()) end })
 end
 
@@ -1026,7 +1031,6 @@ local UNIT_SECTIONS = {
 local ENEMY_NPC = {
     key         = "enemyNPC",
     title       = "Enemy NPC",
-    desc        = "Everything you can attack that isn't a player — trash, bosses, neutral mobs. Friendly NPCs borrow this layout too, with a friendly reaction color.",
     enableLabel = "Use custom nameplates for enemy NPCs",
     friendlyLabel = "Use this look for friendly NPCs too",
     friendlyNoun  = "friendly NPCs",
@@ -1035,20 +1039,19 @@ local ENEMY_NPC = {
             -- Two switches under one header rather than a section each: they are
             -- the same result reached over a different set of plates, and they
             -- share the font size underneath.
-            form:header("Name only",
-                "Dropping the bar and keeping just the name. What goes with it: the bar's outline, the level, the health text, the cast bar, the target ornament and every icon on the Icons tab. The name stays where your Position setting puts it — centred, since there are no bar edges left to sit against.")
+            form:header("Name only")
             form:check("Always, for every NPC",
                 function() return grp(key).nameOnlyAlways end,
                 function(v) grp(key).nameOnlyAlways = v end, nil,
-                "Every NPC plate, whether or not you can attack it — a screen of names and nothing else. Threat coloring has no bar left to color, so what it reaches is the name.\n\nWorth knowing: if \"Hide them on players shown as a name only\" is ticked on the Auras page, this switches the NPC aura rows off along with the bars, since every NPC plate is now a name-only one.")
+                "Every NPC plate shows only its name. Threat colouring applies to the name.\nIf \"Hide them on players shown as a name only\" is ticked on the Auras page, NPC aura rows are hidden too.")
             form:check("For NPCs I can't attack",
                 function() return grp(key).nameOnlyWhenSafe end,
                 function(v) grp(key).nameOnlyWhenSafe = v end, nil,
-                "Quest givers, vendors, guards — and everything belonging to a player you can't attack: their pet, their totems, their guardians. There is no health worth watching and no cast worth interrupting on any of them, and the moment one becomes attackable the full plate is back.")
+                "Quest givers, vendors, guards, and anything owned by a player you can't attack (pets, totems, guardians). The full plate returns once it becomes attackable.")
             form:stepper("Name font size without the bar", 6, 32,
                 function() return grp(key).nameOnlySize end,
                 function(v) grp(key).nameOnlySize = v end, nil, nil,
-                "A size of its own, because the one on the Name section above is sized to share the bar with the level and the health text. With those gone the name is the whole plate and can afford to be bigger.")
+                "Name size while the bar is hidden.")
         end,
     },
 }
@@ -1056,14 +1059,13 @@ local ENEMY_NPC = {
 local ENEMY_PLAYER = {
     key         = "enemyPlayer",
     title       = "Enemy Player",
-    desc        = "Hostile players — the other faction in the world, and anyone flagged for PvP. Friendly players borrow this layout too.",
     enableLabel = "Use custom nameplates for enemy players",
     friendlyLabel = "Use this look for friendly players too",
     friendlyNoun  = "friendly players",
     extras = {
         appearance = function(form, key)
             local CLASS_COLOR_NOTE =
-                "Threat coloring never applies to players, so these (or the hostile reaction color) are what you see. Either can be used without the other."
+                "Threat colouring never applies to players, so these (or the hostile reaction colour) are what you see. Each works on its own."
             form:header("Color")
             form:check("Color the health bar by class",
                 function() return grp(key).classColor end,
@@ -1073,19 +1075,18 @@ local ENEMY_PLAYER = {
                 function(v) grp(key).classColorName = v end, nil, CLASS_COLOR_NOTE)
         end,
         name = function(form, key)
-            form:header("Guild",
-                "Their guild name in angle brackets, on a line of its own. Only players have one, so nothing here reaches an NPC plate — and a player with no guild simply has no line rather than a blank one.")
+            form:header("Guild")
             form:check("Show guild name",
                 function() return grp(key).showGuild end,
                 function(v) grp(key).showGuild = v end, nil,
-                "Read straight off the unit, so it is there for anyone the client will answer about — it does not need them targeted or inspected.")
+                "Works on anyone the game reports a guild for; no need to target or inspect them.")
             form:stepper("Guild font size", 6, 24,
                 function() return grp(key).guildSize end,
                 function(v) grp(key).guildSize = v end)
             form:dropdown("Guild position", namePlacementOptions(),
                 function() return grp(key).guildPlacement or "belowCenter" end,
                 function(v) grp(key).guildPlacement = v end, 170,
-                "Anchored against the health bar exactly as the name is, and set independently of it — so the name can sit on the bar with the guild under it, which is where this starts. Below is also where the cast bar goes, so nudge one clear of the other if you use both.")
+                "Placed against the health bar like the name, but set separately. Below is where the cast bar goes, so nudge one clear if you use both.")
             form:stepper("Guild nudge X", -150, 150,
                 function() return grp(key).guildX end,
                 function(v) grp(key).guildX = v end, "px")
@@ -1093,16 +1094,15 @@ local ENEMY_PLAYER = {
                 function() return grp(key).guildY end,
                 function(v) grp(key).guildY = v end, "px")
 
-            form:header("Players you can't attack",
-                "Anyone on your own side, and the other faction where PvP isn't live. There's no health worth watching and no cast worth interrupting on them.")
+            form:header("Players you can't attack")
             form:check("Show only their name, with no bar",
                 function() return grp(key).nameOnlyWhenSafe end,
                 function(v) grp(key).nameOnlyWhenSafe = v end, nil,
-                "The bar, its outline, the level, the health text, the cast bar, the target ornament and every icon on the Icons tab all go; the name stays exactly where your Position setting puts it — centred, since there are no bar edges left to sit against. Flagging for PvP brings the full plate back straight away.")
+                "Hides the bar, outline, level, health text, cast bar, target ornament and icons; the name stays centred. Flagging for PvP brings the full plate back.")
             form:stepper("Name font size without the bar", 6, 32,
                 function() return grp(key).nameOnlySize end,
                 function(v) grp(key).nameOnlySize = v end, nil, nil,
-                "A size of its own, because the one on the Name section above is sized to share the bar with the level and the health text. With those gone the name is the whole plate and can afford to be bigger.")
+                "Name size while the bar is hidden.")
         end,
     },
 }
@@ -1131,12 +1131,15 @@ local function buildEnemyPlayerPanel(parent) return buildUnitPanel(parent, ENEMY
 -- other, never both — a bar has one color, and the two of them fighting over it
 -- would come down to whichever the engine checked first. So each page's enable
 -- switch turns the other page's off, here and again in the engine.
+--
+-- The third page, threat indicators, is light drawn round the plate rather than
+-- a color for the bar, so it is outside that pair and runs alongside either.
 local ONE_AT_A_TIME =
-    "Threat coloring and debuff coloring are a choice between, not a pair: a bar has one color. Ticking this unticks the other page's."
+    "Threat colouring and debuff colouring can't both be on: a bar has one colour. Ticking this unticks the other."
 
 local function threatContent(form)
     form:header("Threat coloring",
-        "Recolors enemy NPC health bars by how much threat you have on them. Players are never threat-colored — they use their class or reaction color instead.")
+        "Colours enemy NPC health bars by your threat on them. Players use class or reaction colour instead.")
     form:check("Enable threat coloring",
         function() return threatData().enabled end,
         function(v)
@@ -1145,11 +1148,12 @@ local function threatContent(form)
         end, nil, ONE_AT_A_TIME)
     form:check("Tank mode — I'm the one meant to be holding threat",
         function() return threatData().tankMode end,
-        function(v) threatData().tankMode = v end)
+        function(v) threatData().tankMode = v end, nil,
+        "Same switch as on the Indicators page.")
     form:check("Only color units that are fighting me or my group",
         function() return threatData().combatOnly end,
         function(v) threatData().combatOnly = v end, nil,
-        "Everything else keeps its reaction color instead — red for hostile, yellow for neutral — which is what a mob you have nothing to do with should be telling you. Untick this and anything in combat with anybody gets threat-colored, which reads as reassuring green on mobs whose threat table you aren't even on.")
+        "Mobs you're not involved with keep their reaction colour. Untick to threat-colour anything in combat with anyone.")
 
     form:header("Threat colors — DPS and healers")
     form:color("Not on me (good)", function()
@@ -1163,9 +1167,9 @@ local function threatContent(form)
     end)
     form:color("On the main tank", function()
         local c = threatData().colors; c.mainTank = c.mainTank or { 0.45, 0.58, 0.72 }; return c.mainTank
-    end, "The main tank color needs a raid Main Tank assignment to appear, so it never shows up solo or in a party. It's checked after your own threat, so it can't hide a mob that's actually on you.")
+    end, "Needs a raid Main Tank assignment, so it never shows solo or in a party. Checked after your own threat.")
 
-    form:header("Threat colors — tank mode", "The same three states with their meanings flipped: holding threat is what you want.")
+    form:header("Threat colors — tank mode", "The same three states with their meanings flipped: holding threat is good.")
     form:color("Holding threat (good)", function()
         local c = threatData().colors; c.tankSecure = c.tankSecure or { 0.25, 0.55, 0.95 }; return c.tankSecure
     end)
@@ -1177,10 +1181,10 @@ local function threatContent(form)
     end)
 
     form:header("Priority against NPC colors",
-        "An NPC tagged on the NPC List tab normally keeps its own color no matter what your threat on it is. These decide when threat is allowed to take it over.")
+        "An NPC tagged on the NPC List tab keeps its own colour regardless of threat. These decide when threat takes over.")
     local OVERRIDE_NOTE = {
-        "With the first two ticked, a tagged NPC keeps its color right up until it turns on you — then it flips to the aggro color so you can't miss it. Add the third and it flips one step earlier, while you're still climbing the list and can still do something about it. Untick the second to have threat coloring win at every threat level.",
-        "In tank mode the same two steps are losing your grip on threat and having lost it outright.",
+        "With the first two ticked, a tagged NPC keeps its colour until it turns on you, then shows the aggro colour. The third flips it one step earlier. Untick the second to let threat colouring always win.",
+        "In tank mode the two steps are losing threat and having lost it.",
     }
     form:check("Threat colors override custom NPC colors",
         function() return threatData().overrideNpcColors end,
@@ -1192,7 +1196,7 @@ local function threatContent(form)
         function() return threatData().overrideOnGaining end,
         function(v) threatData().overrideOnGaining = v end, nil, OVERRIDE_NOTE)
 
-    form:header("Reaction colors", "Used whenever neither threat nor debuff coloring applies — out of combat, on units you're not on the threat table of, and on friendly units.")
+    form:header("Reaction colors", "Used when neither threat nor debuff colouring applies: out of combat, not on the threat table, and friendly units.")
     form:color("Hostile", function()
         local r = threatData().reaction; r.hostile = r.hostile or { 0.85, 0.16, 0.16 }; return r.hostile
     end)
@@ -1210,23 +1214,22 @@ end
 -- ── Coloring / armor debuffs ─────────────────────────────────────────────────
 local function armorContent(form)
     form:header("Armor debuff coloring",
-        "Colors an enemy NPC's health bar by how much of its armor has been stripped off it: the first color at none of it, the last once it's all gone. Sunder Armor, Expose Armor, Faerie Fire and Curse of Recklessness are the four that count, at every rank and on a client in any language.")
+        "Colours enemy NPC health bars by how much armor has been stripped: the first colour at none, the last at all. Counts Sunder Armor, Expose Armor, Faerie Fire and Curse of Recklessness at every rank.")
     form:check("Enable debuff coloring",
         function() return armorData().enabled end,
         function(v)
             armorData().enabled = v
             if v then threatData().enabled = false end
         end, nil,
-        { "Enemy NPCs only, and only the ones there's an armor figure for — see \"Armor to measure against\" at the bottom of this page. Everything else keeps the color it would have had.",
+        { "Only enemy NPCs with a known armor value (see \"Armor to measure against\" below). Everything else keeps its normal colour.",
           ONE_AT_A_TIME })
     form:check("Debuff colors override custom NPC colors",
         function() return armorData().overrideNpcColor end,
         function(v) armorData().overrideNpcColor = v end, nil,
-        "For a plate wearing both: an NPC you've tagged with a color of its own on the NPC List tab, which is also showing an armor state. Left unticked the tag wins, since that's the color you picked deliberately.")
-    form:note("Ticking that first box turns threat coloring off, on the page next door: the two are a choice between rather than a pair, since a bar can only be one color. Turning threat coloring back on there switches this off again.")
+        "For a plate with both an NPC List colour and an armor state. Unticked, the NPC List colour wins.")
 
     form:header("Gradient",
-        "The bar runs between these three as the debuffs land, reaching the middle one at halfway.")
+        "The bar blends through these three as debuffs land, reaching the middle one at halfway.")
     form:color("None of it off", function()
         local c = armorData().colors; c.empty = c.empty or { 0.90, 0.15, 0.15 }; return c.empty
     end)
@@ -1238,63 +1241,237 @@ local function armorContent(form)
     end)
 
     form:header("What each debuff takes off",
-        "In armor points. These are the max-rank numbers — set them to whatever rank your raid is actually casting and the gradient follows.")
+        "In armor points. These are max-rank values; set them to the rank your raid actually casts.")
     form:stepper("Sunder Armor, per stack", 0, 2000,
         function() return armorData().sunderPerStack end,
         function(v) armorData().sunderPerStack = v end, nil, 25,
-        "Multiplied by the stack count on the mob, so five stacks of the shipped 450 is 2250 armor. The stacks are the mob's rather than each warrior's — the game reports one count to everybody.")
+        "Multiplied by the mob's stack count, so five stacks of 450 is 2250 armor.")
     form:stepper("Expose Armor", 0, 10000,
         function() return armorData().exposeArmorFlat end,
         function(v) armorData().exposeArmorFlat = v end, nil, 50,
-        "Counted instead of Sunder Armor rather than on top of it: applying either clears the other in game, so whichever is worth more is the one actually doing anything.")
+        "Counts instead of Sunder Armor, not on top: each clears the other in game, so the bigger one counts.")
     form:stepper("Faerie Fire", 0, 5000,
         function() return armorData().faerieFireFlat end,
         function(v) armorData().faerieFireFlat = v end, nil, 25,
-        "Added on top of whichever of the two above counted. The feral version is the same debuff and counts the same.")
+        "Added on top of whichever of the two above counted. The feral version counts the same.")
     form:stepper("Curse of Recklessness", 0, 5000,
         function() return armorData().curseReckFlat end,
         function(v) armorData().curseReckFlat = v end, nil, 25,
         "Added on top of whichever of the two above counted.")
 
     form:header("Armor to measure against",
-        "How much armor the mob started with, which is what turns a total into a color. Nothing in the game will say, so it comes from a hand-filled list of the fights worth knowing — a handful of warrior, paladin and mage bosses between levels 53 and 63, matched on the class and level the plate can already see. A boss showing a skull instead of a level is on the list too, at its level 63 figure.")
+        "The mob's starting armor, which turns the total into a colour. Comes from a built-in list of key bosses (levels 53-63, skulls at their level 63 value).\nThe list has no editor. Edit it with the game closed in WTF\\Account\\<account>\\SavedVariables\\DrievsEssentials.lua, under ...settings.nameplates.armor.baseArmor (by class, then level; [-1] is a skull).")
     form:check("Use one figure for everything else",
         function() return armorData().useDefaultArmor end,
         function(v) armorData().useDefaultArmor = v end, nil,
-        "A mob that isn't on the list gets no gradient at all, which is most of what you meet outside a raid. Tick this to measure those against the number below instead — approximate by definition, but it means trash says something too.")
+        "Mobs not on the list get no gradient. Tick to measure them against the number below instead (approximate).")
     form:stepper("Armor for everything else", 0, 20000,
         function() return armorData().defaultArmor end,
         function(v) armorData().defaultArmor = v end, nil, 50,
         "Only used with the box above ticked.")
-    form:note("The list itself has no editor here — it is a table two levels deep holding a dozen hand-picked fights, and an editor for it would be more machinery than the thing it edits. Edit it with the game closed, in WTF\\Account\\<your account>\\SavedVariables\\DrievsEssentials.lua, under DrievSettingsDB.profiles.<profile>.settings.nameplates.armor.baseArmor — keyed by class token, then by level, where [-1] is the level the game reports for a skull.")
 
     form:header("Test mode",
-        "Hands every mob in a level range the same armor figure, whatever its own would be, so the gradient can be watched somewhere you can walk into on your own. The shipped range is the Stockades, whose mobs are levels 24 to 28. It beats both the list and the fallback above for anything in range.")
+        "Gives every mob in a level range the same armor value, so the gradient can be tested solo. Default range is the Stockades (levels 24-28). Overrides the list and the fallback above.")
     form:check("Treat a level range as fixed armor",
         function() return armorData().testMode end,
         function(v) armorData().testMode = v end, nil,
-        { "Take a warrior in and sunder something: five stacks of the shipped 450 against 3500 is about two thirds of the way from the first colour to the last.",
-          "Needs debuff coloring itself switched on at the top of this page. /denp armortest toggles this from inside the dungeon, without opening this window." })
+        { "Sunder a mob: five stacks of 450 against 3500 is about two thirds of the way from the first colour to the last.",
+          "Needs debuff colouring switched on at the top of this page. /denp armortest toggles this from inside the dungeon." })
     form:stepper("Lowest level", 1, 63,
         function() return armorData().testMinLevel end,
         function(v) armorData().testMinLevel = v end, nil, 1,
-        "Inclusive, as is the highest. A mob whose level the game won't state — the skull — is in no range and keeps whatever figure it had.")
+        "Inclusive. Skull-level mobs are in no range.")
     form:stepper("Highest level", 1, 63,
         function() return armorData().testMaxLevel end,
         function(v) armorData().testMaxLevel = v end, nil, 1,
-        "Inclusive. Set both to the same level to test against exactly one.")
+        "Inclusive. Set both to the same level to test exactly one.")
     form:stepper("Armor for that range", 0, 20000,
         function() return armorData().testArmor end,
         function(v) armorData().testArmor = v end, nil, 50,
-        "What every mob in the range is measured against. 3500 is roughly a level 60 humanoid, so the ramp runs at about the speed it would on something worth sundering.")
+        "The armor every mob in the range is measured against. 3500 is roughly a level 60 humanoid.")
 end
 
--- The two pages of the Coloring tab. A nested strip rather than two more entries
--- on the module's own bar: that bar is full at the window's minimum width, and
--- these are two answers to the one question of what color a plate should be.
+-- ── Coloring / threat indicators ─────────────────────────────────────────────
+local function indicatorContent(form)
+    form:header("Threat indicators",
+        "Glows around enemy nameplates: a meter for how close you are to pulling, an outline once you're close, and a red glow once the mob is on you. Or just one indicator that changes colour. Doesn't touch the health bar, so it works alongside threat or debuff colouring.")
+    form:check("Enable threat indicators",
+        function() return indicatorData().enabled end,
+        function(v) indicatorData().enabled = v end, nil,
+        "While this page is open, nearby nameplates play the indicators on a loop so you can judge them without a fight. They return to normal when you leave.")
+    form:dropdown("Show", Data.THREAT_INDICATOR_MODES,
+        function() return indicatorData().mode or "full" end,
+        function(v) indicatorData().mode = v end, 220,
+        { "All three: the meter, the warning outline, then the overaggro glow, each set up below.",
+          "One: only the indicator picked under \"One indicator\", for the last two stages, its colour telling them apart." })
+    form:check("Tank mode — I'm the one meant to be holding threat",
+        function() return threatData().tankMode end,
+        function(v) threatData().tankMode = v end, nil,
+        { "Same switch as on the Threat page.",
+          "Ticked, the meter shows the nearest challenger's share of your threat, the warning shows as they close in, and overaggro means you've lost the mob (unless the raid's main tank has it)." })
+    form:check("Only in a party or raid",
+        function() return indicatorData().groupOnly end,
+        function(v) indicatorData().groupOnly = v end, nil,
+        "Solo, every mob is on you, so overaggro would always be lit and the meter always full.")
+    form:stepper("Warn at", 0, 100,
+        function() return indicatorData().warnAt end,
+        function(v) indicatorData().warnAt = v end, "%", 5,
+        "How close to pulling threat (in tank mode: the nearest challenger) before the warning shows. It also shows when the game says you've passed the tank (tanking: your hold is slipping).")
+    form:stepper("Pull in", -10, 10,
+        function() return indicatorData().inset end,
+        function(v) indicatorData().inset = v end, "px", 1,
+        "Moves the indicators in towards the plate, or out with a negative number.")
+
+    -- The on-a-tank stage: one switch and one pair of colours, for both modes.
+    local function onTank()
+        local t = indicatorData()
+        t.onTank = t.onTank or {}
+        return t.onTank
+    end
+    local function tankColor(field, def)
+        return function()
+            local o = onTank()
+            o[field] = o[field] or { def[1], def[2], def[3] }
+            return o[field]
+        end
+    end
+    form:header("Mobs on a tank",
+        "Lights the indicator in its own colour while a tank in your group holds the mob. With all three indicators it's the warning outline; with one, that one.")
+    form:check("Show mobs a tank is holding",
+        function() return onTank().enabled end,
+        function(v) onTank().enabled = v end, nil,
+        { "A tank is a group member with the Tank role, or the raid's assigned Main Tank.",
+          "Your own threat comes first: once you're close to pulling, the warning takes over. In tank mode it marks a mob another tank took from you instead of showing it as lost." })
+    form:color("On a tank — glow", tankColor("color", { 0.00, 0.50, 1.00 }),
+        "The soft light around it while a tank has the mob.")
+    form:color("On a tank — hot centre", tankColor("highlight", { 0.65, 0.88, 1.00 }),
+        "The bright line through the glow while a tank has the mob.")
+
+    -- "One" mode's settings. Its two stages are tables of their own, made on
+    -- first use like the looks' are (look() below).
+    local function one()
+        local t = indicatorData()
+        t.single = t.single or {}
+        return t.single
+    end
+    local function stageColor(key, field, def)
+        return function()
+            local o = one()
+            o[key] = o[key] or {}
+            o[key][field] = o[key][field] or { def[1], def[2], def[3] }
+            return o[key][field]
+        end
+    end
+    form:header("One indicator",
+        "Used when Show is set to One. Lights in the first colour pair as you near overaggro and the second once you have it (tank mode: someone closing in, then the mob lost). Also lights while a tank holds the mob, if that's ticked.")
+    form:dropdown("Indicator", Data.THREAT_INDICATOR_LOOKS,
+        function() return one().look or "warning" end,
+        function(v) one().look = v end, 220,
+        "Always drawn whole: the meter at full width, the outline still bending round your target's pins.")
+    form:check("Connect the outline's sides",
+        function() return one().joinSides end,
+        function(v) one().joinSides = v end, nil,
+        "Warning outline only: one unbroken line down each side instead of fading between the corners.")
+    form:check("Disable the outline's glow",
+        function() return one().noGlow end,
+        function(v) one().noGlow = v end, nil,
+        "Warning outline only: just the line and a thin rim, without the wide glow.")
+    form:check("Ignore the target's pins",
+        function() return one().ignorePins end,
+        function(v) one().ignorePins = v end, nil,
+        "Warning outline only: keeps square corners on your target instead of bending round the target pins. The pins will overlap its corners.")
+    form:stepper("Outline thickness", 1, Data.THREAT_OUTLINE_THICKNESS,
+        function() return one().thickness end,
+        function(v) one().thickness = v end, nil, 1,
+        "Warning outline only: line thickness. Grows outward, so it still clears your target's pins.")
+    form:color("Close to overaggro — glow", stageColor("close", "color", { 1.00, 0.37, 0.00 }),
+        "The soft light around it while you're close.")
+    form:color("Close to overaggro — hot centre", stageColor("close", "highlight", { 1.00, 0.92, 0.45 }),
+        "The bright line through the glow while you're close.")
+    form:color("Overaggro — glow", stageColor("over", "color", { 1.00, 0.00, 0.00 }),
+        "The soft light around it once you have overaggro.")
+    form:color("Overaggro — hot centre", stageColor("over", "highlight", { 1.00, 0.45, 0.45 }),
+        "The bright line through the glow once you have overaggro.")
+    form:stepper("Size", 50, 200,
+        function() return one().size end,
+        function(v) one().size = v end, "%", 5,
+        "Scales it on top of its automatic sizing with the health bar.")
+    form:stepper("Brightness", 10, 100,
+        function() return one().alpha end,
+        function(v) one().alpha = v end, "%", 5)
+
+    local function look(key)
+        local t = indicatorData()
+        t[key] = t[key] or {}
+        return t[key]
+    end
+    local function lookGroup(key, title, desc, showLabel, glow, hot)
+        form:header(title, desc)
+        form:check(showLabel,
+            function() return look(key).enabled ~= false end,
+            function(v) look(key).enabled = v end)
+        form:color("Glow", function()
+            local l = look(key); l.color = l.color or { glow[1], glow[2], glow[3] }; return l.color
+        end, "The soft light around it.")
+        form:color("Hot centre", function()
+            local l = look(key); l.highlight = l.highlight or { hot[1], hot[2], hot[3] }; return l.highlight
+        end, "The bright line through the glow.")
+        form:stepper("Size", 50, 200,
+            function() return look(key).size end,
+            function(v) look(key).size = v end, "%", 5,
+            "Scales it on top of its automatic sizing with the health bar.")
+        form:stepper("Brightness", 10, 100,
+            function() return look(key).alpha end,
+            function(v) look(key).alpha = v end, "%", 5)
+    end
+
+    lookGroup("meter", "Threat meter",
+        "Used when Show is set to All three. An amber glow on the plate's top edge showing how close you are to pulling. Hidden during overaggro.",
+        "Show the meter", { 1.00, 0.46, 0.00 }, { 1.00, 0.92, 0.62 })
+    form:dropdown("Fill by", Data.THREAT_METER_FILLS,
+        function() return look("meter").fill or "width" end,
+        function(v) look("meter").fill = v end, 220,
+        "How a part-full meter looks: narrower, lower, or dimmer.")
+    lookGroup("warning", "Aggro warning",
+        "Used when Show is set to All three. An orange outline once the meter passes \"Warn at\". On your target it bends round the target pins.",
+        "Show the warning", { 1.00, 0.37, 0.00 }, { 1.00, 0.92, 0.45 })
+    form:check("Connect the sides",
+        function() return look("warning").joinSides end,
+        function(v) look("warning").joinSides = v end, nil,
+        "One unbroken line down each side instead of fading between the corners.")
+    form:check("Disable glow",
+        function() return look("warning").noGlow end,
+        function(v) look("warning").noGlow = v end, nil,
+        { "Just the line and a thin rim, without the wide glow.",
+          "Mobs a tank is holding use this outline in their own colours." })
+    form:check("Ignore the target's pins",
+        function() return look("warning").ignorePins end,
+        function(v) look("warning").ignorePins = v end, nil,
+        "Keeps square corners on your target instead of bending round the target pins. The pins will overlap its corners.")
+    form:stepper("Thickness", 1, Data.THREAT_OUTLINE_THICKNESS,
+        function() return look("warning").thickness end,
+        function(v) look("warning").thickness = v end, nil, 1,
+        "Line thickness. Grows outward, so it still clears your target's pins.")
+    lookGroup("overaggro", "Overaggro",
+        "Used when Show is set to All three. A red glow on the plate's top and bottom edges once the mob is on you (tank mode: once it's off you).",
+        "Show overaggro", { 1.00, 0.00, 0.00 }, { 1.00, 0.45, 0.45 })
+end
+
+-- The pages of the Coloring tab. A nested strip rather than more entries on the
+-- module's own bar: that bar is full at the window's minimum width, and these
+-- all answer what a plate should say about threat.
 local COLOR_SECTIONS = {
-    { key = "threat", label = "Threat",  width = 76, fill = threatContent },
-    { key = "armor",  label = "Debuffs", width = 84, fill = armorContent  },
+    { key = "threat",     label = "Threat",     width = 76, fill = threatContent },
+    { key = "armor",      label = "Debuffs",    width = 84, fill = armorContent  },
+    -- A builder rather than a fill, like the General tab's Icons page: it plays
+    -- the indicators on every plate while it is open. OnHide covers every way
+    -- out, since it fires when an ancestor hides too.
+    { key = "indicators", label = "Indicators", width = 92, build = function(content)
+        local page = formPanel(content, indicatorContent)
+        page:HookScript("OnShow", function() setThreatPreview(true)  end)
+        page:HookScript("OnHide", function() setThreatPreview(false) end)
+        return page
+    end },
 }
 
 local function buildColoringPanel(parent)
@@ -1304,7 +1481,7 @@ local function buildColoringPanel(parent)
         -- Passed as a builder and never built here, the rule every panel in this
         -- file follows: a page nobody opens costs nothing.
         local tab = addSubTab(sec.key, sec.label, sec.width,
-            function(content) return formPanel(content, sec.fill) end)
+            sec.build or function(content) return formPanel(content, sec.fill) end)
         -- Smaller than a module-level sub-tab, like the aura tab's nested strip:
         -- a second row of tabs at the same size reads as a repeat of the first.
         tab:SetHeight(18)
@@ -1332,9 +1509,8 @@ local ICON_ANCHORS = {
 
 local function iconsContent(form)
     form:header("Icons",
-        "Markers hung off the health bar. Each one picks a point on the bar to sit against, then gets nudged from there — the icon is centred on that point, so changing its size won't move it. A plate showing only a name has no bar to hang them off, so it gets none of these.")
+        "Icons attached to the health bar. Each is centred on its anchor point, then nudged; resizing won't move it. Name-only plates show none.\nWhile this tab is open, every enabled icon shows on all nearby nameplates so you can judge placement.")
 
-    form:note("While this tab is open every icon you have switched on is drawn on all the nameplates around you, whatever those mobs actually are, so the placement can be judged against a real plate. They go back to the truth as soon as you leave.")
 
     -- One builder for all six: they differ only in heading and what turns them on.
     local function iconGroup(title, key, desc, showLabel, showDesc)
@@ -1357,21 +1533,21 @@ local function iconsContent(form)
     end
 
     iconGroup("Raid marker", "raidMarker",
-        "The skull, cross, star and the rest, shown on whatever your group has marked.",
+        "Raid target markers (skull, cross, star...).",
         "Show the raid marker")
 
     iconGroup("Quest icon", "quest",
-        "Shown on mobs that count towards a quest you're on: a sword when the mob itself is the objective, a bag when you need something it drops.",
+        "On mobs for a quest you're on: a sword if the mob is the objective, a bag if you need its drop.",
         "Show the quest icon",
-        "Quest status is read off the mob's tooltip, which is the only place the game exposes it — so it can take a moment to appear on a plate that has only just come into view.")
+        "Read from the mob's tooltip, so it can take a moment to appear on a new plate.")
 
     -- The last four are all "what the unit IS" rather than what it's doing, so
     -- they share one explanation.
     local UNIT_KIND_NOTE =
-        "These four — faction, elite, rare and pet — say what the unit IS, so they're worked out once when a plate picks a unit up rather than re-checked as you fight; nothing here changes mid-pull. All four ship switched off: they're new, and a plate you already had set up shouldn't sprout four icons because you updated the addon."
+        "Faction, elite, rare and pet are checked once when a plate appears. All four are off by default."
 
     iconGroup("Faction icon", "faction",
-        "The Alliance lion or the Horde symbol, on anything that fights for one of them — enemy players, and the NPCs that belong to a side. Neutral mobs have no faction to show and get nothing.",
+        "The Alliance or Horde symbol, on enemy players and faction NPCs. Neutral mobs get none.",
         "Show the faction icon", UNIT_KIND_NOTE)
 
     iconGroup("Elite icon", "elite",
@@ -1379,11 +1555,11 @@ local function iconsContent(form)
         "Show the elite icon", UNIT_KIND_NOTE)
 
     iconGroup("Rare icon", "rare",
-        "The silver dragon, on rares. A rare elite is both, and wears both — these are separate switches, so it is yours to decide which of the two you want on the plate.",
+        "The silver dragon on rares. A rare elite can show both.",
         "Show the rare icon", UNIT_KIND_NOTE)
 
     iconGroup("Pet icon", "pet",
-        "Shown on anything a player owns rather than something that wandered up on its own: hunter pets, warlock minions, and whatever else is currently answering to someone.",
+        "On anything owned by a player: hunter pets, warlock minions and the like.",
         "Show the pet icon", UNIT_KIND_NOTE)
 end
 
@@ -1440,7 +1616,7 @@ local function indicatorOptions()
 end
 
 local function targetContent(form)
-    form:header("Target", "Makes the nameplate of whatever you're targeting stand out from the pack.")
+    form:header("Target", "Makes your target's nameplate stand out.")
     form:check("Enable target styling",
         function() return targetData().enabled end,
         function(v) targetData().enabled = v end)
@@ -1460,7 +1636,7 @@ local function targetContent(form)
     form:dropdown("Style", indicatorOptions(),
         function() return targetData().indicator or "None" end,
         function(v) targetData().indicator = v end, 160,
-        "Ornaments placed around the targeted nameplate's health bar. Some sit at the four corners (Pins, Gray Bold, Silver), others at the left and right edges (Ornament, Epic, Double Arrows). They scale with the nameplate so they keep their proportions at any size, and each preset carries its own color unless you override it below. \"None\" turns them off.")
+        "Ornaments around the target's health bar: corners (Pins, Gray Bold, Silver) or edges (Ornament, Epic, Double Arrows). They scale with the plate, and each has its own colour unless overridden below. \"None\" turns them off.")
     form:check("Override the indicator's color",
         function() return targetData().indicatorColorEnabled end,
         function(v) targetData().indicatorColorEnabled = v end)
@@ -1468,12 +1644,26 @@ local function targetContent(form)
         local t = targetData(); t.indicatorColor = t.indicatorColor or { 1, 1, 1 }; return t.indicatorColor
     end)
 
+    form:header("Coloring")
+    form:subheader("Highlight")
+    form:check("Recolor the targeted health bar",
+        function() return targetData().barHighlight end,
+        function(v) targetData().barHighlight = v end, nil,
+        "Paints your target's health bar this colour, over threat, armor, NPC List and Specific Unit colours.")
+    form:color("Highlight color", function()
+        local t = targetData(); t.barHighlightColor = t.barHighlightColor or { 1, 1, 1 }; return t.barHighlightColor
+    end)
+    form:stepper("Highlight strength", 5, 100,
+        function() return targetData().barHighlightAlpha end,
+        function(v) targetData().barHighlightAlpha = v end, "%", 5,
+        "How far the bar's own colour is pulled towards the highlight colour. 100% replaces it outright.")
+
     form:header("Emphasis")
     form:stepper("Target scale", 50, 250,
         function() return targetData().scale end,
         function(v) targetData().scale = v end, "%", 5,
-        { "How much bigger the targeted nameplate is drawn. The game does the scaling, so the invisible click box grows by the same amount as the bar — the target is easier to keep clicking, not just easier to see.",
-          "The game also spaces stacked plates by that box, so a bigger target nudges its neighbours a little further apart. Changed mid-fight, it applies the moment you drop out of combat." })
+        { "How much bigger your target's plate is drawn. The click box grows with it.",
+          "Bigger targets push stacked neighbours slightly apart. Changed in combat, it applies when combat ends." })
     form:stepper("Target opacity", 20, 100,
         function() return targetData().alpha end,
         function(v) targetData().alpha = v end, "%", 5)
@@ -1537,11 +1727,11 @@ local function buildNpcPanel(parent)
     local rebuild, syncRows
 
     -- ── Toolbar ──────────────────────────────────────────────────────────────
-    local desc = shell:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    desc:SetPoint("TOPLEFT", 12, -10)
-    desc:SetWidth(560); desc:SetJustifyH("LEFT")
-    desc:SetText("For raid and dungeon NPCs: they're added to this list the first time you see one. Tick an NPC and give it a color to make its nameplate stand out, and optionally a shorter name to show instead of the real one.")
-    UI.tint(desc, C.textGrey)
+    local heading = shell:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    heading:SetPoint("TOPLEFT", 12, -12)
+    heading:SetText("NPC List")
+    UI.tint(heading, C.red)
+    UI.infoIcon(heading, "Raid and dungeon NPCs are added the first time you see them. Tick one to give it a colour, and optionally a shorter name.")
 
     local exportBtn = flatButton(shell, "Export", 80, 22)
     exportBtn:SetPoint("TOPRIGHT", -12, -10)
@@ -1562,7 +1752,7 @@ local function buildNpcPanel(parent)
     importBtn:SetScript("OnClick", function()
         UI.showTextPopup({
             title      = "Import NPC List",
-            hint       = "Paste an NPC list string exported from Driev's Essentials. Entries you already have are overwritten; everything else is left alone.",
+            hint       = "Paste an exported NPC list string. Existing entries are overwritten; the rest are left alone.",
             actionText = "Import",
             onAction   = function(_, text)
                 local n, err = Data.ImportNpcs(text)
@@ -1575,7 +1765,7 @@ local function buildNpcPanel(parent)
     end)
 
     local searchLbl = shell:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    searchLbl:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", 0, -12)
+    searchLbl:SetPoint("TOPLEFT", heading, "BOTTOMLEFT", 0, -12)
     searchLbl:SetText("Search:")
     UI.tint(searchLbl, C.textGrey)
 
@@ -1878,6 +2068,459 @@ local function buildNpcPanel(parent)
     return shell
 end
 
+-- ── Specific Unit ────────────────────────────────────────────────────────────
+-- Look overrides for single units. The list down the left is the NPC List — every
+-- NPC on it, customised or not — plus any player or other unit added by name.
+-- Picking one shows it on the right, where a tick switches its overrides on.
+-- Switched-on units are marked in the list and always sorted to the top.
+--
+-- The overrides are an ordinary form, so each is a `form:` call with its
+-- explanation in the tooltip, like every other page here. Each is a tick plus a
+-- value, and unticking keeps the value, so ticking it again gets it back. The
+-- same goes for the main switch: turning a unit off keeps everything set on it.
+--
+-- The list is virtualised like the NPC List's own, for the same reason: that
+-- list runs to hundreds of NPCs after a few raid nights.
+local SU = { LIST_W = 250, ROW_H = 22 }
+
+local function buildSpecificUnitPanel(parent)
+    local shell = CreateFrame("Frame", nil, parent)
+    shell:SetAllPoints()
+    shell:Hide()
+
+    local filter = ""
+    local list, rows = {}, {}
+    local selected            -- key of the unit the editor shows: an NPC ID or a name key
+    local selCache            -- its list item, kept while a search hides it from the list
+    local rebuild, syncRows, selectKey, refreshEditor
+
+    -- The selected unit's entry, re-read live every time so a profile switch
+    -- (which repoints addon.db) can never leave the editor writing to the old table.
+    local function sel()
+        local s = Data.SpecificUnits()
+        local e = s and selected ~= nil and s.units[selected]
+        return type(e) == "table" and e or nil
+    end
+
+    -- The list item for the selection, for the name and zone the editor shows. A
+    -- linear search, but only on a click or a rebuild, never per frame. Falls back
+    -- to the last one found, so searching for the next unit doesn't empty the
+    -- editor on the one you are still looking at.
+    local function selItem()
+        if selected == nil then return nil end
+        for _, item in ipairs(list) do
+            if item.key == selected then selCache = item; return item end
+        end
+        if selCache and selCache.key == selected then return selCache end
+        return nil
+    end
+
+    -- ── Toolbar ──────────────────────────────────────────────────────────────
+    local masterCB = createCheckbox(shell, "Enable Specific Unit overrides", 320,
+        { "Customise specific units: any NPC on the NPC List, or a player or unit added by name. Each can override its bar colour, size, scale, name and opacity.",
+          "Off, nothing here applies. Only affects plates this module draws." })
+    masterCB:SetPoint("TOPLEFT", 12, -10)
+    masterCB.OnChange = function(_, checked)
+        local s = Data.SpecificUnits()
+        if s then s.enabled = checked and true or false end
+        apply()
+    end
+
+    local addLbl = shell:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    addLbl:SetPoint("TOPLEFT", masterCB, "BOTTOMLEFT", 0, -14)
+    addLbl:SetText("Add by name:")
+    UI.tint(addLbl, C.textGrey)
+
+    local addBox = textBox(shell, 150, 20, nil, 60)
+    addBox:SetPoint("LEFT", addLbl, "RIGHT", 6, 0)
+    setPlaceholder(addBox, "Player or unit name")
+
+    -- Adding switches the unit on and selects it, so the editor is open on it.
+    local function addByName(name)
+        local key = Data.AddSpecificUnit(name)
+        if key == nil then return end
+        filter = ""
+        selected = key
+        rebuild()
+        apply()
+    end
+
+    local addBtn = flatButton(shell, "Add", 50, 22)
+    addBtn:SetPoint("LEFT", addBox, "RIGHT", 6, 0)
+    attachTooltip(addBtn, "Add",
+        { "For units not on the NPC List, mainly players. Matches the exact name (case ignored), so you can add someone before seeing them.",
+          "A name on the NPC List switches that NPC on instead of adding it twice." })
+    local function addTyped()
+        local text = addBox.box:GetText()
+        addBox.box:SetText("")
+        addBox.box:ClearFocus()
+        addByName(text)
+    end
+    addBtn:SetScript("OnClick", addTyped)
+    addBox.box:SetScript("OnEnterPressed", addTyped)
+
+    local targetBtn = flatButton(shell, "Add target", 90, 22)
+    targetBtn:SetPoint("LEFT", addBtn, "RIGHT", 6, 0)
+    attachTooltip(targetBtn, "Add target",
+        "Adds your target: an NPC by its ID, a player by name.")
+    targetBtn:SetScript("OnClick", function()
+        if not UnitExists("target") then return end
+        local name = UnitName("target")
+        local id = not UnitIsPlayer("target") and Data.NpcIDFromGUID(UnitGUID("target")) or nil
+        if id then
+            -- Onto the NPC List as well when it isn't there yet, so it is listed
+            -- the same way as every other NPC.
+            local d = npData()
+            d.npcs = d.npcs or {}
+            if type(d.npcs[id]) ~= "table" then
+                d.npcs[id] = { name = name, zone = GetRealZoneText and GetRealZoneText() or "", enabled = false }
+            end
+            Data.EnableSpecificUnit(id, name)
+            filter = ""
+            selected = id
+            rebuild()
+            apply()
+        else
+            addByName(name)
+        end
+    end)
+
+    local countText = shell:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    countText:SetPoint("LEFT", targetBtn, "RIGHT", 14, 0)
+    UI.tint(countText, C.textDim)
+
+    -- ── Unit list ────────────────────────────────────────────────────────────
+    local searchBox = textBox(shell, SU.LIST_W, 20, nil, 60)
+    searchBox:SetPoint("TOPLEFT", addLbl, "BOTTOMLEFT", -4, -14)
+    setPlaceholder(searchBox, "Search")
+    -- Filters as you type, like the NPC List: re-sorting per keystroke is free.
+    searchBox.box:SetScript("OnTextChanged", function(self)
+        filter = self:GetText() or ""
+        rebuild()
+    end)
+
+    local listBox = CreateFrame("Frame", nil, shell, "BackdropTemplate")
+    listBox:SetPoint("TOPLEFT", searchBox, "BOTTOMLEFT", 0, -6)
+    listBox:SetPoint("BOTTOM", shell, "BOTTOM", 0, 8)
+    listBox:SetWidth(SU.LIST_W)
+    applyBackdrop(listBox, 1, C.panelDeep, C.tabBorder)
+
+    local scroll = CreateFrame("ScrollFrame", nil, listBox)
+    scroll:SetPoint("TOPLEFT", 3, -3)
+    scroll:SetPoint("BOTTOMRIGHT", -(W.scrollbarWidth + 5), 3)
+
+    local rowW = SU.LIST_W - W.scrollbarWidth - 8
+    local content = CreateFrame("Frame", nil, scroll)
+    content:SetSize(rowW, 1)
+    scroll:SetScrollChild(content)
+
+    local _, updateTrack = attachScrollTrack(scroll, listBox)
+
+    local emptyText = listBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    emptyText:SetPoint("TOP", 0, -24)
+    emptyText:SetWidth(SU.LIST_W - 20)
+    UI.tint(emptyText, C.textDim)
+
+    local function createRow(i)
+        local row = CreateFrame("Button", nil, content)
+        row:SetSize(rowW, SU.ROW_H)
+
+        row.stripe = row:CreateTexture(nil, "BACKGROUND")
+        row.stripe:SetAllPoints(row)
+        row.stripe:SetTexture("Interface\\Buttons\\WHITE8x8")
+
+        -- The "this one is customised" mark: an accent bar down the left edge.
+        row.accent = row:CreateTexture(nil, "ARTWORK")
+        row.accent:SetTexture("Interface\\Buttons\\WHITE8x8")
+        row.accent:SetPoint("TOPLEFT", 0, 0)
+        row.accent:SetPoint("BOTTOMLEFT", 0, 0)
+        row.accent:SetWidth(3)
+        UI.tintTexture(row.accent, C.red)
+
+        -- And the bar colour it is getting, where it has one.
+        row.chip = row:CreateTexture(nil, "ARTWORK")
+        row.chip:SetTexture("Interface\\Buttons\\WHITE8x8")
+        row.chip:SetSize(10, 10)
+        row.chip:SetPoint("RIGHT", -28, 0)
+
+        row.nameText = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        row.nameText:SetPoint("LEFT", 9, 0)
+        row.nameText:SetPoint("RIGHT", row.chip, "LEFT", -6, 0)
+        row.nameText:SetJustifyH("LEFT")
+        row.nameText:SetWordWrap(false)
+
+        -- Only on units added by name (or NPCs since dropped from the NPC List):
+        -- an NPC List NPC is switched off with the tick, and stays listed.
+        row.remove = flatButton(row, "X", 20, 18, "GameFontNormalSmall")
+        row.remove:SetPoint("RIGHT", -3, 0)
+        UI.tint(row.remove.label, C.red)
+        attachTooltip(row.remove, "Remove",
+            "Removes this unit and its overrides.")
+        row.remove:SetScript("OnClick", function()
+            if row.key == nil then return end
+            Data.RemoveSpecificUnit(row.key)
+            if selected == row.key then selected = nil end
+            rebuild()
+            apply()
+        end)
+
+        row:SetScript("OnClick", function() if row.key ~= nil then selectKey(row.key) end end)
+        rows[i] = row
+        return row
+    end
+
+    local function bindRow(row, item, dataIndex)
+        row.key = item.key
+        local e  = item.entry
+        local on = e and e.enabled and true or false
+
+        if item.key == selected then
+            row.stripe:SetVertexColor(0.55, 0.10, 0.14, 0.55)
+        else
+            row.stripe:SetVertexColor(0.14, 0.15, 0.23, (dataIndex % 2 == 0) and 0.55 or 0.20)
+        end
+        row.accent:SetShown(on)
+        UI.tint(row.nameText, on and C.textWhite or C.textGrey)
+        row.nameText:SetText(item.name or tostring(item.key))
+
+        if on and e.useColor and type(e.color) == "table" then
+            row.chip:SetVertexColor(e.color[1] or 1, e.color[2] or 1, e.color[3] or 1)
+            row.chip:Show()
+        else
+            row.chip:Hide()
+        end
+        row.remove:SetShown(not item.npc)
+    end
+
+    -- Re-binds the pooled rows to whichever slice of `list` the scroll offset now
+    -- lands on. Called on every scroll as well as after a rebuild.
+    syncRows = function()
+        local offset  = scroll:GetVerticalScroll() or 0
+        local first   = math.floor(offset / SU.ROW_H)
+        local visible = math.ceil((scroll:GetHeight() or 0) / SU.ROW_H) + 2
+
+        for i = 1, visible do
+            local row = rows[i] or createRow(i)
+            local dataIndex = first + i
+            local item = list[dataIndex]
+            if item then
+                row:ClearAllPoints()
+                row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -((dataIndex - 1) * SU.ROW_H))
+                bindRow(row, item, dataIndex)
+                row:Show()
+            else
+                row.key = nil
+                row:Hide()
+            end
+        end
+        for i = visible + 1, #rows do
+            rows[i].key = nil
+            rows[i]:Hide()
+        end
+    end
+
+    -- ── Editor ───────────────────────────────────────────────────────────────
+    local editorBox = CreateFrame("Frame", nil, shell)
+    editorBox:SetPoint("TOPLEFT", searchBox, "TOPRIGHT", 12, 0)
+    editorBox:SetPoint("BOTTOMRIGHT", shell, "BOTTOMRIGHT", -8, 8)
+
+    local editorEmpty = editorBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    editorEmpty:SetPoint("TOPLEFT", 6, -4)
+    editorEmpty:SetText("Pick a unit from the list.")
+    UI.tint(editorEmpty, C.textDim)
+
+    local titleText = editorBox:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    titleText:SetPoint("TOPLEFT", 6, -2)
+    titleText:SetPoint("RIGHT", editorBox, "RIGHT", -6, 0)
+    titleText:SetJustifyH("LEFT")
+    titleText:SetWordWrap(false)
+    UI.tint(titleText, C.red)
+
+    -- Which unit this is: NPC ID and zone, or "matched by name".
+    local subText = editorBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    subText:SetPoint("TOPLEFT", titleText, "BOTTOMLEFT", 0, -4)
+    UI.tint(subText, C.textDim)
+
+    local enableCB = createCheckbox(editorBox, "Customise this unit's nameplate", 320,
+        "Turns on the overrides below. Unticking keeps your settings. Active units are marked and listed first.")
+    enableCB:SetPoint("TOPLEFT", subText, "BOTTOMLEFT", 0, -10)
+    enableCB.OnChange = function(_, checked)
+        if selected == nil then return end
+        if checked then
+            local item = selItem()
+            Data.EnableSpecificUnit(selected, item and item.name)
+        else
+            local e = sel()
+            if e then e.enabled = false end
+        end
+        rebuild()
+        apply()
+    end
+
+    local formHolder = CreateFrame("Frame", nil, editorBox)
+    formHolder:SetPoint("TOPLEFT", enableCB, "BOTTOMLEFT", -6, -4)
+    formHolder:SetPoint("BOTTOMRIGHT", editorBox, "BOTTOMRIGHT", 0, 0)
+
+    local editShell, editInner = makeScrollPanel(formHolder)
+    local form = newForm(editInner, 6, 0)
+
+    -- Getter / setter pairs onto one field of the selected entry. The form is only
+    -- shown while the entry is switched on, so the fallbacks only stop a stray
+    -- refresh from erroring.
+    local function field(k, fallback)
+        return function()
+                   local e = sel()
+                   local v = e and e[k]
+                   if v == nil then return fallback end
+                   return v
+               end,
+               function(v)
+                   local e = sel()
+                   if e then e[k] = v end
+               end
+    end
+    -- `after` runs on the next frame: the swatch reads this table and only then
+    -- writes into it, so a re-sync straight away would still see the old colour.
+    local function colorField(k, after)
+        return function()
+            local e = sel()
+            if not e then return nil end
+            if type(e[k]) ~= "table" then e[k] = { 1, 1, 1 } end
+            if after then C_Timer.After(0, after) end
+            return e[k]
+        end
+    end
+
+    -- A text field isn't one of the form's kinds, so it's a form row with the
+    -- panel's own text box on it, registering its own refresh.
+    local renameRow = form:row("Show this name instead")
+    local renameBox = textBox(renameRow, 160, 20, function(text)
+        local e = sel()
+        if not e then return end
+        text = text and text:match("^%s*(.-)%s*$") or ""
+        e.rename = text ~= "" and text or nil
+        apply()
+    end, 40)
+    renameBox:SetPoint("LEFT", renameRow.lbl, "RIGHT", 6, 0)
+    setPlaceholder(renameBox, "Real name")
+    attachTooltip(renameBox, "Show this name instead",
+        "Shown instead of the unit's name. Leave empty to keep the real name. Overrides an NPC List rename.")
+    form.controls[#form.controls + 1] = function()
+        local e = sel()
+        if not renameBox.box:HasFocus() then renameBox.box:SetText(e and e.rename or "") end
+    end
+
+    -- Re-binds the list too, so the colour chip on the selected row follows.
+    local function applyAndSync() apply(); syncRows() end
+
+    local getUse, setUse
+    form:header("Health bar")
+    getUse, setUse = field("useColor", false)
+    form:check("Override the health bar colour", getUse, setUse, applyAndSync,
+        "Colours the bar this colour instead of reaction, class, NPC List or armor colours. Threat colouring only overrides it when \"Threat colors override custom NPC colors\" is ticked on the Coloring tab.")
+    -- Re-binds the list after a pick, so the selected row's colour chip follows.
+    form:color("Health bar colour", colorField("color", function() syncRows() end))
+
+    getUse, setUse = field("useWidth", false)
+    form:check("Override the bar width", getUse, setUse, nil,
+        "Replaces the width from this unit's own tab. The click area doesn't change.")
+    local getV, setV = field("width", 180)
+    form:stepper("Bar width", 40, 300, getV, setV, "px", 2)
+
+    getUse, setUse = field("useHeight", false)
+    form:check("Override the bar height", getUse, setUse, nil,
+        "Replaces the height set on this unit's own tab.")
+    getV, setV = field("height", 22)
+    form:stepper("Bar height", 4, 40, getV, setV, "px")
+
+    form:header("Name")
+    getUse, setUse = field("useNameColor", false)
+    form:check("Override the name colour", getUse, setUse, nil,
+        "Colours the name, ahead of class colour and the font's colour.")
+    form:color("Name colour", colorField("nameColor"))
+
+    form:header("Plate")
+    getUse, setUse = field("useScale", false)
+    form:check("Override the scale", getUse, setUse, nil,
+        "Replaces the scale from this unit's own tab. The General tab's scale still applies on top.")
+    getV, setV = field("scale", 120)
+    form:stepper("Scale", 50, 200, getV, setV, "%", 5)
+
+    getUse, setUse = field("useAlpha", false)
+    form:check("Override the opacity", getUse, setUse, nil,
+        "Replaces the General tab's opacity for this unit. Target dimming and the not-fighting fade still apply on top.")
+    getV, setV = field("alpha", 100)
+    form:stepper("Opacity", 0, 100, getV, setV, "%", 5)
+
+    refreshEditor = function()
+        local item = selItem()
+        local e = sel()
+        local on = e and e.enabled and true or false
+
+        editorEmpty:SetShown(item == nil)
+        titleText:SetShown(item ~= nil)
+        subText:SetShown(item ~= nil)
+        enableCB:SetShown(item ~= nil)
+        editShell:SetShown(on)
+        if not item then return end
+
+        titleText:SetText(item.name or tostring(item.key))
+        if type(item.key) == "number" then
+            local zone = item.zone and item.zone ~= "" and ("  ·  " .. item.zone) or ""
+            subText:SetText("NPC ID " .. item.key .. zone)
+        else
+            subText:SetText("Matched by name")
+        end
+        enableCB:SetChecked(on)
+        if on then form:refresh() end
+    end
+
+    -- Drops focus BEFORE the selection moves, so a half-typed rename commits to
+    -- the unit it was typed for rather than the one just picked.
+    selectKey = function(key)
+        if renameBox.box:HasFocus() then renameBox.box:ClearFocus() end
+        selected = key
+        syncRows()
+        refreshEditor()
+    end
+
+    rebuild = function()
+        list = Data.SpecificUnitList(filter)
+        -- A selection filtered out of view stays selected (see selItem); one whose
+        -- unit is gone altogether doesn't.
+        if selected ~= nil and not selItem() then selected = nil end
+
+        content:SetHeight(math.max(#list * SU.ROW_H, 1))
+        local s = Data.SpecificUnits()
+        local d = npData()
+        local hasAny = (d.npcs and next(d.npcs) ~= nil) or (s and next(s.units) ~= nil)
+        emptyText:SetText(hasAny and "Nothing matches that search."
+            or "No units yet. NPCs appear as the NPC List fills up; players can be added by name.")
+        emptyText:SetShown(#list == 0)
+        local n = Data.SpecificUnitCount()
+        countText:SetText(n == 1 and "1 customised" or (n .. " customised"))
+        syncRows()
+        updateTrack()
+        refreshEditor()
+    end
+
+    scroll:HookScript("OnVerticalScroll", syncRows)
+    scroll:HookScript("OnSizeChanged", function() syncRows(); updateTrack() end)
+
+    shell:HookScript("OnShow", function()
+        -- The NPC List's starting set, which this list is built from.
+        Data.EnsureSeeded()
+        local s = Data.SpecificUnits()
+        masterCB:SetChecked(s and s.enabled and true or false)
+        rebuild()
+        -- Same second pass the NPC List takes: the list's geometry (and so how many
+        -- rows fit) isn't final on the frame it's first shown.
+        C_Timer.After(0, function() if shell:IsShown() then rebuild() end end)
+    end)
+
+    return shell
+end
+
 -- ── Aura whitelists ──────────────────────────────────────────────────────────
 -- Four of these, one per unit type per row, each a complete editor with its own
 -- look settings and whitelist. Two sit side by side under each unit tab, so a
@@ -2118,8 +2761,8 @@ local function buildAuraLookColumn(parent, unitKey, which, label)
     local reverseCB = toggle("Reverse swipe", 210,
         function() return o().reverseSwipe end,
         function(v) o().reverseSwipe = v end, {
-        "The cooldown swipe normally starts fully dark and clears up as the timer runs down, the way every action button on your own bars does. This flips it: the icon starts clear and darkens as time runs out, so a fresh aura reads as \"nothing filled in yet\" and an expiring one as \"nearly covered\".",
-        "Only the swipe changes — the timer number and stack count, if you've switched them on, still count down the same way either side of this.",
+        "Flips the cooldown swipe: the icon starts clear and darkens as time runs out.",
+        "Only the swipe changes; timer and stack text count the same way.",
     })
     reverseCB:SetPoint("TOPLEFT", mineCB, "BOTTOMLEFT", 0, -2)
 
@@ -2179,10 +2822,10 @@ local function buildAuraLookColumn(parent, unitKey, which, label)
             magicCB:SetChecked(o().magicBorder and true or false)
         end
         attachTooltip(magicCB, "Magic border", {
-            "Marks a purgeable buff: its border is drawn in the color beside this, at the thickness under it, instead of the row's usual one. Everything else about the icon is unchanged — it is a mark on something you were already watching, not a second kind of icon.",
-            "It stands on its own, so a row drawn with no border at all still marks the ones you can dispel.",
-            "The client only reports an aura's school for a unit it will answer about at all: your target, your mouseover, and your own group. Everywhere else — which on an enemy player is every buff they have, since Classic Era will not list those at all — the school comes from the addon's own table of 1.12 spells instead.",
-            "So a spell that table has never heard of, and that the client will not answer about either, draws with the plain border.",
+            "Marks purgeable buffs with the border colour and thickness beside this.",
+            "Works even on rows with no border.",
+            "Uses the game's spell school info for your target, mouseover and group; elsewhere (e.g. enemy players' buffs) the addon's own 1.12 spell table.",
+            "Spells unknown to both draw with the plain border.",
         })
 
         local magicLbl = addLabel(magicLine, STEP_COL2, "Color")
@@ -2252,9 +2895,9 @@ end
 local SPECIAL_ROW_H = 22
 
 local SPECIAL_INTRO = {
-    "A strip of icons of its own, off whichever side of the plate you point it at. Anything on the two whitelists can be moved onto one — tick it in the row of boxes under the aura, over on Aura Tracking.",
-    "What it is for is the aura the pull is actually about. Above the health bar an interrupt-me cast and a stacking bleed are two more 28px squares in a queue of eight; on a frame of their own at twice the size, off to the side, they are the thing you see.",
-    "An aura moved onto a frame stops being drawn above the health bar — it is shown there INSTEAD, not as well.",
+    "A separate icon strip on whichever side you choose. Move whitelisted auras onto it with the tick boxes under each aura on Aura Tracking.",
+    "Use it for the auras a pull is really about, shown larger and apart from the row above the bar.",
+    "An aura moved onto a frame shows there instead of above the health bar.",
 }
 
 -- The list half. Rows are built once for the whole cap and bound on refresh:
@@ -2271,12 +2914,7 @@ local function buildSpecialList(shell, unitKey, opts)
     info:SetJustifyH("LEFT")
     info:SetWordWrap(false)
 
-    -- A heading is a FontString and takes no mouse, so the hover target is a
-    -- frame laid over it — the same trick the whitelist's row icons use.
-    local headHit = CreateFrame("Frame", nil, list)
-    headHit:SetAllPoints(col.head)
-    headHit:EnableMouse(true)
-    attachTooltip(headHit, "Special buff frames", SPECIAL_INTRO)
+    UI.infoIcon(col.head, SPECIAL_INTRO)
 
     -- Same toolbar as the whitelist's, and for the same reason: the count above
     -- doubles as the line a rejected add explains itself on.
@@ -2331,7 +2969,7 @@ local function buildSpecialList(shell, unitKey, opts)
         -- it stay where they are and simply stop being drawn, so a frame you keep
         -- for one fight can be parked rather than rebuilt.
         row.enable = createCheckbox(row, "", 16,
-            "Draws this frame. Unticked, what is on it stays on it and shows nowhere.")
+            "Draws this frame. Unticked, its auras show nowhere.")
         row.enable:SetPoint("LEFT", 4, 0)
         row.enable.OnChange = function(_, checked)
             local bar = Data.SpecialBar(unitKey, row.id)
@@ -2381,7 +3019,7 @@ local function buildSpecialList(shell, unitKey, opts)
     hint:SetPoint("TOPLEFT", listBox, "BOTTOMLEFT", 2, -10)
     hint:SetPoint("RIGHT", list, "RIGHT", -2, 0)
     hint:SetJustifyH("LEFT")
-    hint:SetText("Auras go on a frame from the Aura Tracking page: every entry there carries a box per frame, and ticking one moves that aura onto it.")
+    hint:SetText("Move auras onto a frame from the Aura Tracking page: each entry has a box per frame.")
     UI.tint(hint, C.textDim)
 
     -- How many whitelist entries a frame is holding, across both lists. The one
@@ -2518,7 +3156,7 @@ local function buildSpecialEditor(shell, unitKey, opts)
     local anchorDD = createDropdown(anchorLine, 150, SPECIAL_ANCHOR_OPTIONS,
         function() return Data.SpecialAnchor(b().anchor) end,
         function(v) b().anchor = v end, apply, "Side",
-        "Which point on the health bar the frame hangs off. The corners are the placements that keep clear of both the aura rows above the bar and the cast bar below it.")
+        "The point on the health bar the frame hangs from. Corners stay clear of the aura rows and cast bar.")
     anchorDD:SetPoint("LEFT", anchorLine, "LEFT", STEP_LBL + 2, 0)
     refresh[#refresh + 1] = anchorDD.Refresh
 
@@ -2527,7 +3165,7 @@ local function buildSpecialEditor(shell, unitKey, opts)
     local growDD = createDropdown(growLine, 150, SPECIAL_GROWTH_OPTIONS,
         function() return Data.SpecialGrowth(b().growth) end,
         function(v) b().growth = v end, apply, "Grow",
-        "Which way the icons run from that point, and so which way the frame is laid out: a row, or a column. A frame off the left or right of a plate has height to grow into and almost no width, so a column is usually what fits there.")
+        "Which way icons run from that point: a row or a column. Frames off the left or right usually fit best as a column.")
     growDD:SetPoint("LEFT", growLine, "LEFT", STEP_LBL + 2, 0)
     refresh[#refresh + 1] = growDD.Refresh
 
@@ -2776,10 +3414,10 @@ local function buildAuraTrackColumn(parent, unitKey, which, label)
     local groupBtn = flatButton(toolRow, "Group", 50, 20, "GameFontNormalSmall")
     groupBtn:SetPoint("RIGHT", 0, 0)
     attachTooltip(groupBtn, "New group", {
-        "A heading inside this list, to drag auras under: \"Stuns\", \"CC\", \"Dispel these\".",
-        "Organisation, mostly — what is drawn and how is the same whether a whitelist has headings or none.",
-        "The exception is the box on the heading itself, which keeps only one aura for the whole group: the longest remaining of them, or the shortest.",
-        "Drag an aura by its row onto a heading to put it there, and onto Ungrouped to take it back out.",
+        "A heading to drag auras under, like \"Stuns\" or \"CC\".",
+        "Headings only organise the list; they don't change what is drawn.",
+        "Except the box on a heading, which keeps only one aura for the whole group (the longest or shortest remaining).",
+        "Drag an aura onto a heading to add it, or onto Ungrouped to take it out.",
     })
 
     local addBtn = flatButton(toolRow, "Add", 42, 20, "GameFontNormalSmall")
@@ -3121,10 +3759,9 @@ local function buildAuraTrackColumn(parent, unitKey, which, label)
             apply()
         end)
         attachTooltip(head.power, "Track this group", {
-            "Switches the whole heading off. Its auras stop being matched — nothing under it draws on a plate, and nothing under it is recorded from the combat log either.",
-            "Nothing is lost: the rows keep their art, their typed durations and their frame assignments, and the group keeps them. It is the switch for a list that matters on raid night and is noise the rest of the week.",
-            "A switched-off group drops to the bottom of this list, under Disabled.",
-        })
+            "Turns the whole group off: its auras aren't drawn or recorded from the combat log.",
+            "Nothing is lost; turn it back on any time.",
+            })
 
         head.limitCB = createCheckbox(head, "", 16)
         head.limitCB.OnChange = function(_, checked)
@@ -3136,11 +3773,10 @@ local function buildAuraTrackColumn(parent, unitKey, which, label)
             apply()
         end
         attachTooltip(head.limitCB, "Only one from this group", {
-            "Draws a single icon for the whole heading instead of one per aura: whichever of them has the longest remaining, or the shortest.",
-            "What it is for is a group that is really one question asked several ways — twelve hard CCs whitelisted so that whichever lands is shown, of which one is usually all that is on the unit anyway, and a row of duplicates the moment two are.",
-            "An aura with no countdown the client will give up (a permanent buff, an unknown duration) only wins where nothing timed is competing.",
-            "Whichever survives is drawn wherever that group's auras were going — the row above the health bar, or a special buff frame.",
-        })
+            "Draws one icon for the whole group instead of one per aura: whichever has the longest (or shortest) time left.",
+            "For groups that ask one question several ways, like a dozen hard CCs where you only need to see one.",
+            "Auras with no known duration only win when nothing timed is competing.",
+            })
 
         -- Right to left across the band, so a long group name is what gives way:
         -- the name is the user's and can be truncated back to something readable,
@@ -3167,7 +3803,7 @@ local function buildAuraTrackColumn(parent, unitKey, which, label)
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             if self.isDivider then
                 GameTooltip:AddLine("Disabled", 1, 1, 1)
-                GameTooltip:AddLine("Everything below this line is switched off: not drawn on any plate, and not recorded from the combat log either. Nothing about it has been deleted — press On to bring a group back up.",
+                GameTooltip:AddLine("Groups below this line are off: not drawn and not recorded. Press On to bring one back.",
                     0.75, 0.75, 0.75, true)
                 GameTooltip:Show()
                 return
@@ -3175,10 +3811,10 @@ local function buildAuraTrackColumn(parent, unitKey, which, label)
             GameTooltip:AddLine(self.groupID and "Group" or "Ungrouped", 1, 1, 1)
             GameTooltip:AddLine("Drag an aura's row onto this band to put it here.",
                 0.75, 0.75, 0.75, true)
-            GameTooltip:AddLine("Click the band to fold it away. A heading changes nothing about what is drawn — groups are for finding things in a long list — unless you tick the box on it, which keeps only one of them, or switch the whole heading off with the On button.",
+            GameTooltip:AddLine("Click the band to fold it. Headings only organise the list, unless you tick the box on one (keep only one aura) or switch it off with On.",
                 0.75, 0.75, 0.75, true)
             if not self.groupID then
-                GameTooltip:AddLine("This is everything that isn't in a group, and where a drag out of one lands.",
+                GameTooltip:AddLine("Everything not in a group. Drag an aura here to take it out of one.",
                     0.75, 0.75, 0.75, true)
             end
             GameTooltip:Show()
@@ -3423,7 +4059,7 @@ local function buildAuraTrackColumn(parent, unitKey, which, label)
                 end
             else
                 GameTooltip:AddLine("Nothing seen yet.", 1, 1, 1)
-                GameTooltip:AddLine("The client only looks up a spell name that is in your own spellbook, so an effect like a triggered stun has no icon here until the module actually sees it. It learns the ID and the art from the first one that turns up, and keeps them.",
+                GameTooltip:AddLine("The game only looks up spells in your own spellbook, so effects like triggered stuns have no icon until the addon sees one.",
                     0.75, 0.75, 0.75, true)
             end
             GameTooltip:Show()
@@ -3719,10 +4355,10 @@ local function buildLibraryPanel(parent)
     searchBox:SetPoint("LEFT", prev, "RIGHT", 14, 0)
     setPlaceholder(searchBox, "name, ID or type")
     attachTooltip(searchBox, "Search", {
-        "Matches the spell's name, its ID, and any of the tags in the Type column — so \"cc\" lists every hard crowd control at once, and \"stun\" narrows it to the stuns.",
-        "Tags: CC covers Stun, Root, Fear, Incap, Sleep, Charm, Banish and Horror. Silence, Disarm and Slow are searchable on their own but are deliberately NOT under CC — they take one option away from the target rather than all of them.",
-        "Dispel schools are here too: Magic, Curse, Poison and Disease.",
-        "Creature abilities carry far fewer tags. The 1.12 tables record nothing but a duration for those, so only the ones sharing a diminishing returns bracket with a player spell are labelled.",
+        "Matches the spell's name, ID, or a tag in the Type column: \"cc\" lists all hard crowd control, \"stun\" just stuns.",
+        "CC covers Stun, Root, Fear, Incap, Sleep, Charm, Banish and Horror. Silence, Disarm and Slow have their own tags.",
+        "Dispel schools too: Magic, Curse, Poison and Disease.",
+        "Creature abilities carry fewer tags.",
     })
     searchBox.box:SetScript("OnTextChanged", function(self)
         filter = self:GetText() or ""
@@ -3874,10 +4510,10 @@ local function buildLibraryPanel(parent)
                 GameTooltip:AddLine("Lasts until it is removed — no countdown is drawn for it.",
                     0.75, 0.75, 0.75, true)
             elseif not seconds then
-                GameTooltip:AddLine("The library has no duration for this one. Its icon will show with no countdown unless you fill in an Override on the whitelist.",
+                GameTooltip:AddLine("No known duration: the icon shows without a countdown unless you set an Override on the whitelist.",
                     0.75, 0.75, 0.75, true)
             elseif varies then
-                GameTooltip:AddLine(("About %gs. This one varies with rank, talents or combo points, so the real number depends on who cast it — the addon works the exact one out from the combat log when it lands."):format(seconds),
+                GameTooltip:AddLine(("About %gs. Varies with rank, talents or combo points; the addon works out the exact value from the combat log."):format(seconds),
                     0.75, 0.75, 0.75, true)
             else
                 GameTooltip:AddLine(("Lasts %gs."):format(seconds), 0.75, 0.75, 0.75, true)
@@ -3886,7 +4522,7 @@ local function buildLibraryPanel(parent)
             local which = Data.LibraryWhichFor(kind, item.key)
             GameTooltip:AddLine(" ")
             if row.addByID then
-                GameTooltip:AddLine(("Adds to the %s list as ID %d, not by name — something else in the game answers to this name too, and a name-matched entry would catch both."):format(
+                GameTooltip:AddLine(("Adds to the %s list as ID %d, not by name, since another spell shares this name."):format(
                     which == "buffs" and "buff" or "debuff", item.id), 1, 0.82, 0, true)
             else
                 GameTooltip:AddLine(("Adds to the %s list, by NAME — so it catches every rank."):format(
@@ -4049,11 +4685,10 @@ local function buildLearnedPanel(parent)
     recordCB:SetPoint("TOPLEFT", 10, -8)
     recordCB.OnChange = function(_, checked) auraRoot().learn = checked end
     attachTooltip(recordCB, "Record every aura I see on a nameplate", {
-        "Walks the auras on each nameplate every few seconds and writes down what it finds, whether or not anything is watching for it. That is what fills the list below.",
-        "Kept out of the module's normal tick on purpose: a full read is forty slots per row per plate, and a catalogue has no reason to be current to a tenth of a second.",
-        "Collapsed by spell name, so eight ranks of the same shout are one row. Hover a row's icon to see every ID it has been seen as and everything it has been seen on.",
-        "Players are recorded as just \"Player\" — which one was wearing it is never the question. NPCs are recorded by name, up to " .. Data.LEARNED_SOURCE_CAP .. " of them per spell.",
-        "Capped at " .. Data.LEARNED_CAP .. " names per list. Once full it stops taking new ones but keeps filling in extra ranks and missing art for what it has.",
+        "Scans nameplate auras every few seconds and records what it finds. This fills the list below.",
+        "One row per spell name, ranks combined. Hover an icon to see every ID and unit it was seen on.",
+        "Players are recorded as \"Player\"; NPCs by name, up to" .. Data.LEARNED_SOURCE_CAP .. " of them per spell.",
+        "Capped at " .. Data.LEARNED_CAP .. "names per list.",
     })
 
     local clearBtn = flatButton(shell, "Clear list", 80, 20, "GameFontNormalSmall")
@@ -4268,10 +4903,10 @@ local function buildLearnedPanel(parent)
             end
             GameTooltip:AddLine(" ")
             if row.addByID then
-                GameTooltip:AddLine(("More than one spell answers to this name, so adding it puts ID %s on the list rather than the name — otherwise the entry would catch the other one too, and resolve to whichever the client looks the name up to."):format(tostring(row.addToken)),
+                GameTooltip:AddLine(("Several spells share this name, so this adds ID %s instead of the name."):format(tostring(row.addToken)),
                     1, 0.82, 0, true)
             else
-                GameTooltip:AddLine("Adding puts it on the list by NAME, so it catches every rank above. Type one of these IDs into that list by hand instead if you want only that one.",
+                GameTooltip:AddLine("Adds by name, so it catches every rank above. Type a single ID into the list by hand to match only that one.",
                     0.75, 0.75, 0.75, true)
             end
             GameTooltip:Show()
@@ -4392,7 +5027,7 @@ local function buildLearnedPanel(parent)
             or (#list .. " of " .. total .. " seen"))
 
         emptyText:SetText(total == 0
-            and "Nothing recorded yet. Auras are written down as you meet them, so this fills up as you play — go and pull something."
+            and "Nothing recorded yet. Auras are recorded as you meet them."
             or "Nothing matches that.")
         emptyText:SetShown(#list == 0)
         syncRows()
@@ -4455,19 +5090,17 @@ local AURA_EVENTS_TITLE = "Work missing auras out from events"
 local AURA_EVENTS_HELP = {
     enemyPlayer = {
         tip = {
-            "Classic Era never reports a hostile player's buffs — without this they cannot show at all.",
-            "The aura API answers for your target, your mouseover and your group. For anyone else it reports nothing, so a whitelisted buff on an enemy player can never appear however it is spelled.",
-            "With this on, the module watches their cast land and reads the combat log's own aura lines instead.",
-            "That makes it a record of what was last seen to happen rather than a reading of the unit: it can miss an aura applied before the plate came into view, or one that ran out while they were away from you. A real aura always wins where there is one.",
-            "Neither source carries a duration, so the countdown is worked out from the addon's own table of 1.12 durations. Where that has nothing to say — an unlisted spell, or a server that changed one — fill in Override against the spell to force a number.",
+            "Classic Era never reports a hostile player's buffs. Without this they can't show at all.",
+            "With this on, the addon reads them from the combat log instead.",
+            "It can miss an aura applied before the plate came into view, or one that expired out of range. A real aura always wins.",
+            "Durations come from the addon's 1.12 table. Set an Override on a spell it doesn't know.",
         },
     },
     enemyNPC = {
         tip = {
-            "Rarely needed here — an NPC's debuffs read off the unit properly.",
-            "Debuffs you have applied to an NPC come back off the unit correctly, so working them out from events would only be a worse copy of what is already right.",
-            "Worth turning on for buffs an NPC gives itself, which the client is no more forthcoming about than it is for players.",
-            "Neither source carries a duration, so the countdown is worked out from the addon's own table of 1.12 durations — which covers creature abilities as well as player ones. Fill in Override against a spell it has nothing for.",
+            "Rarely needed: NPC debuffs are read from the unit correctly.",
+            "Useful for buffs NPCs give themselves, which the game doesn't report.",
+            "Durations come from the addon's 1.12 table, creature abilities included. Set an Override on a spell it doesn't know.",
         },
     },
 }
@@ -4539,9 +5172,7 @@ local function buildAuraTrackingPage(parent, def)
                 title       = label,
                 message     = "Remove all " .. total .. " tracked "
                     .. which .. " for " .. (def.label or "this unit type")
-                    .. ", and the groups they are sorted into?"
-                    .. "\n\nThe special buff frames themselves are kept."
-                    .. "\n\nThis cannot be undone.",
+                    .. ", and the groups they're sorted into?\n\nSpecial buff frames are kept.\n\nThis cannot be undone.",
                 confirmText = "Clear",
                 onConfirm   = function()
                     Data.ClearAuraList(def.key, which)
@@ -4568,11 +5199,7 @@ local function buildAuraTrackingPage(parent, def)
             title       = "Restore default auras",
             message     = "Put the buff and debuff lists for "
                 .. (def.label or "this unit type")
-                .. " back to the ones the addon ships with?"
-                .. "\n\nThis REPLACES both lists and their groups — anything you added"
-                .. " or moved is lost. Special buff frames are left where they are,"
-                .. " and any the defaults need but you have deleted come back."
-                .. "\n\nThis cannot be undone.",
+                .. "back to the defaults?\n\nThis replaces both lists and their groups; anything you added or moved is lost. Special buff frames stay, and deleted ones the defaults need come back.\n\nThis cannot be undone.",
             confirmText = "Restore",
             onConfirm   = function()
                 Data.RestoreAuraDefaults(def.key)
@@ -4631,11 +5258,11 @@ local function buildAuraLookPage(parent, def)
     combineCB:SetPoint("TOPLEFT", 10, -8)
     combineCB.OnChange = function(_, checked) u().combine = checked; apply() end
     attachTooltip(combineCB, "Put buffs and debuffs on one row", {
-        "One strip above the health bar instead of two stacked ones. Debuffs take their places first, so where the cap cuts the row off it is a buff that is dropped rather than the CC you were watching for.",
-        "The single row is the DEBUFFS row: everything about how it looks — size, gap, cap, growth, position, borders, countdown — comes from the Debuffs column, and the Buffs column's own look settings stop being used.",
-        "What each column still decides for itself is what it TRACKS: its \"Show these above the health bar\" tick and its \"Only mine\". Untick Show on one and the row is simply the other kind.",
-        "The Magic border still comes from Buffs and still only marks buffs — a debuff's own school is not what that setting is about.",
-        "Special buff frames are unaffected: an aura moved onto one is drawn there either way.",
+        "One row above the health bar instead of two. Debuffs come first, so when the cap cuts the row off, a buff is dropped.",
+        "The row uses the Debuffs column's look settings; the Buffs column's look settings are ignored.",
+        "Each column still decides what it tracks (\"Show these above the health bar\", \"Only mine\").",
+        "The Magic border still comes from Buffs and only marks buffs.",
+        "Special buff frames are unaffected.",
     })
 
     local left, right = splitAuraColumns(shell, def, buildAuraLookColumn, combineCB)
@@ -4741,24 +5368,24 @@ end
 local function bossModsContent(form)
     local function b() return bossData() end
 
-    form:header("Boss mod timers", "A separate strip of icons off the top left corner of the health bar, fed by your boss mod rather than by the game. A timer bar that names the unit it belongs to is drawn on that unit's nameplate — the Four Horsemen's Shield Wall counting down on the horseman it is about, instead of four identical bars you have to read the labels of.")
+    form:header("Boss mod timers", "A strip off the health bar's top left corner, showing your boss mod's timers on the nameplate of the unit they belong to (e.g. each Horseman's Shield Wall on that Horseman).")
     form:check("Show boss mod timers on nameplates",
         function() return b().enabled ~= false end,
         function(v) b().enabled = v end, nil,
-        "Nothing here works out what a fight is doing — that is entirely your boss mod's job. This only draws the bars it announces, and stays empty when neither is installed.")
+        "Only draws what your boss mod announces; empty without DBM or BigWigs.")
 
-    form:header("DBM options", "Deadly Boss Mods reports every timer it starts, and newer builds name the unit the timer belongs to. Only those bars can be placed on a nameplate; a timer about the encounter as a whole has no plate to go on.")
+    form:header("DBM options", "Newer DBM builds name the unit a timer belongs to. Only those timers can go on a nameplate.")
     form:check("Turn DBM timer bars into nameplate icons",
         function() return b().dbm ~= false end,
         function(v) b().dbm = v end)
 
-    form:header("BigWigs options", "BigWigs sends its nameplate bars as their own messages, already carrying the unit they belong to.")
+    form:header("BigWigs options", "BigWigs' nameplate bars carry their unit.")
     form:check("Turn BigWigs nameplate bars into icons",
         function() return b().bigwigs ~= false end,
         function(v) b().bigwigs = v end, nil,
-        "Ordinary BigWigs bars are not included: those carry no unit, so there is nothing to attach them to. Not every BigWigs build has the nameplate feature — where it is missing this switch simply never has anything to do.")
+        "Ordinary BigWigs bars have no unit, so they aren't shown. Older BigWigs builds may lack nameplate bars.")
 
-    form:header("Icons", "Sizing and placement for the strip. It is pinned to the health bar's top left corner, so growing it leftwards runs it out into empty space rather than back over the bar.")
+    form:header("Icons", "Size and placement of the strip. It's pinned to the bar's top left, so growing left runs into empty space.")
     form:stepper("Icon size", 8, 64,
         function() return b().size end,
         function(v) b().size = v end, "px", 1)
@@ -4808,8 +5435,8 @@ local function buildAurasPanel(parent)
     -- having a tab of their own — a switch about them filed under "Enemy Players"
     -- would read as a mistake.
     local nameOnly = createCheckbox(panel, "Hide them on players shown as a name only", 320,
-        { "Anyone you can't attack, where \"Show only their name, with no bar\" on the Enemy Players styling tab has taken their health bar away. The icons are the last thing left stacked over a bar that isn't there.",
-          "Only the icons go. What they were watching stays tracked the whole time, so the moment he flags for PvP and the bar comes back, everything he is already wearing comes back with it — rather than being pieced together from whatever lands next." })
+        { "Hides aura icons on players shown as a name only (see \"Show only their name, with no bar\" on the Enemy Player tab).",
+          "Auras are still tracked, so they reappear at once if the full plate comes back." })
     nameOnly:SetPoint("TOPLEFT", master, "BOTTOMLEFT", 0, -2)
     nameOnly.OnChange = function(_, checked) auraRoot().hideNameOnly = checked; apply() end
 
@@ -4929,10 +5556,11 @@ local SEARCH_SOURCES = {
     { tab = "Enemy Player", fill = function(form) unitHealthText(form, ENEMY_PLAYER) end },
     { tab = "Enemy Player", fill = function(form) unitCastBar(form, ENEMY_PLAYER)    end },
     { tab = "Enemy Player", fill = function(form) unitTot(form, ENEMY_PLAYER)        end },
-    -- Both pages of the Coloring tab under the one name: the section caption
-    -- comes from their own headers, which already say which of the two it is.
+    -- The Coloring tab's pages under the one name: the section caption comes
+    -- from their own headers, which already say which page it is.
     { tab = "Coloring",     fill = threatContent      },
     { tab = "Coloring",     fill = armorContent       },
+    { tab = "Coloring",     fill = indicatorContent   },
     { tab = "Target",       fill = targetContent      },
     { tab = "Boss mods",    fill = bossModsContent    },
 }
@@ -4977,7 +5605,10 @@ local function newRecorder(tab, out)
     -- Headers aren't results in their own right; they're what tells you where a
     -- result you got lives, so the last one seen is carried onto every entry
     -- after it. Notes are prose about a setting rather than a setting.
-    function rec:header(text) self.section = text end
+    function rec:header(text) self.top = text; self.section = text end
+    function rec:subheader(text)
+        self.section = self.top and (self.top .. " > " .. text) or text
+    end
     function rec:note() end
     function rec:refresh() end
     -- Buttons do something rather than store something, so there is nothing for
@@ -5125,10 +5756,10 @@ local function buildSearchPanel(parent)
 
         if query == "" then
             countText:SetText("")
-            emptyText:SetText("Type any part of a setting's name — try \"font\", \"cast\", \"threat\", \"opacity\". Matches from every tab show up here and can be changed on the spot.")
+            emptyText:SetText("Type part of a setting's name, like \"font\", \"cast\", \"threat\" or \"opacity\". Matches from every tab show here and can be changed directly.")
         elseif #matched == 0 then
             countText:SetText("")
-            emptyText:SetText("Nothing matches that. The aura whitelists and the NPC List aren't searchable — they're lists you add to rather than settings.")
+            emptyText:SetText("Nothing matches. Aura whitelists, the NPC List and Specific Unit aren't searchable.")
         elseif #matched > shown then
             countText:SetText(("first %d of %d"):format(shown, #matched))
             emptyText:SetText("")
@@ -5195,6 +5826,7 @@ local function buildNameplatesShell(parent)
         { key = "general", label = "General",      weight = 60, build = buildGeneralPanel     },
         { key = "npc",     label = "Enemy NPC",    weight = 76, build = buildEnemyNPCPanel    },
         { key = "player",  label = "Enemy Player", weight = 88, build = buildEnemyPlayerPanel },
+        { key = "units",   label = "Specific Unit", weight = 90, build = buildSpecificUnitPanel },
         { key = "colors",  label = "Coloring",     weight = 68, build = buildColoringPanel    },
         { key = "target",  label = "Target",       weight = 56, build = buildTargetPanel      },
         { key = "auras",   label = "Auras",        weight = 52, build = buildAurasPanel       },
@@ -5234,7 +5866,7 @@ local function buildNameplatesShell(parent)
         local x, used = SUB_TAB_INSET, 0
         for i, t in ipairs(tabs) do
             -- The last tab takes whatever is left rather than its own share, so
-            -- eight roundings-down can't add up to a row that stops a few pixels
+            -- nine roundings-down can't add up to a row that stops a few pixels
             -- short of the right edge.
             local w = (i == #tabs) and (avail - used) or math.floor(avail * t.weight / total)
             used = used + w

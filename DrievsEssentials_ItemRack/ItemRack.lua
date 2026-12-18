@@ -59,6 +59,16 @@ addon.RegisterDefaults("itemRack", {
     setMenuWrap         = false,  -- user-defined wrap point for menus
     setMenuWrapValue    = 3,
     setListOpen         = true,   -- set editor's slide-out set list starts open
+    -- Bank set picker (ItemRackBank.lua): a panel docked beside the bank that
+    -- swaps set gear between bags and bank. bankPanelPos is only set once the
+    -- panel has been dragged ({ left, top }); unset, it docks to the bank.
+    bankPanel           = true,
+    bankWornGear        = false,  -- Swap Sets also banks worn set gear the ticked sets don't use
+    bankIgnoreWeapons   = false,  -- bank swap leaves slots 16/17 alone
+    bankIgnoreRanged    = false,  -- ...slot 18
+    bankIgnoreTrinkets  = false,  -- ...slots 13/14
+    bankIgnoreShirt     = false,  -- ...slot 4
+    bankIgnoreTabard    = false,  -- ...slot 19
     -- [slot] = "HORIZONTAL" / "VERTICAL" for a character sheet slot whose menu
     -- has been flipped. A slot with no entry runs the way the sheet's own layout
     -- suggests (see dockMenuToSheetSlot).
@@ -407,6 +417,7 @@ IR.SetnameBlacklist = {
     [_G.CUSTOM or "Custom"] = true,
     ["~CombatQueue"] = true,
     ["~Unequip"]     = true,
+    ["~Loadout"]     = true,   -- stages a bank loadout's trinkets (ItemRackBank.lua)
 }
 
 IR.DEFAULT_SET_ICON = "Interface\\Icons\\INV_Misc_Gear_01"
@@ -1437,8 +1448,16 @@ if addon.RegisterSlash then
             { "/deir equip <set>",           "equip a set by name" },
             { "/deir toggle <set>",          "equip a set, or take it off if it's already on" },
             { "/deir toggle <set>, <other>", "swap between two sets" },
-            { "/deir lock | unlock",         "lock or unlock the buttons in place" },
-            { "/deir reset",                 "put the buttons back where they started" },
+            { "/deir lock | unlock",         "lock or unlock the buttons in place",
+              changes = { "Item Rack > Lock bars" },
+              note    = "Saved to your profile." },
+            { "/deir reset",                 "put the buttons back where they started",
+              changes = { "Item Rack > Layout > Button scale",
+                          "Item Rack > Layout > Button padding",
+                          "Item Rack > Layout > Transparency",
+                          "Item Rack > Layout > Menu scale",
+                          "Item Rack > Lock bars (unlocked)" },
+              note    = "Also removes every bar and button you've placed. Saved to your profile." },
             { "/deir unstick",               "clear a set swap that got stuck mid-equip" },
         }
     end)

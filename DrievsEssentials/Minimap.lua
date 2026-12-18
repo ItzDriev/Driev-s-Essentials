@@ -53,6 +53,12 @@ function addon.CreateMinimapButton()
     end
 
     button:SetScript("OnClick", function(_, btnKey)
+        -- Shift+left-click toggles Edit Mode straight from the minimap.
+        if btnKey == "LeftButton" and IsShiftKeyDown() and addon.UI then
+            if addon.UI.activeMovables then addon.UI.ExitMoveMode()
+            else addon.UI.EnterMoveMode() end
+            return
+        end
         if btnKey == "RightButton" and itemRackAvailable() then
             addon.ItemRack.ToggleSetEditor()
         else
@@ -78,6 +84,7 @@ function addon.CreateMinimapButton()
         else
             GameTooltip:AddLine("|cffaaaaaaLeft/Right-click:|r Open settings", 1, 1, 1)
         end
+        GameTooltip:AddLine("|cffaaaaaaShift+left-click:|r Edit Mode", 1, 1, 1)
         GameTooltip:AddLine("|cffaaaaaaDrag:|r Move button", 1, 1, 1)
         GameTooltip:Show()
     end)

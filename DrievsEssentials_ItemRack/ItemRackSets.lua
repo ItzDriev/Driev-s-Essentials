@@ -803,8 +803,7 @@ local function buildSideList(parent, onPick)
     exportBtn:SetScript("OnClick", function() IR.ShowExportSetsPopup() end)
     exportBtn:HookScript("OnEnter", function(self)
         IR.OnTooltip(self, "Export Sets",
-            "Tick the sets you want and get a string to copy. Paste it into Import on another "
-            .. "character to carry them over.")
+            "Tick sets to get a string to copy, then import it on another character.")
     end)
     exportBtn:HookScript("OnLeave", function() GameTooltip:Hide() end)
 
@@ -813,9 +812,7 @@ local function buildSideList(parent, onPick)
     importBtn:SetScript("OnClick", function() IR.ShowImportSetsPopup() end)
     importBtn:HookScript("OnEnter", function(self)
         IR.OnTooltip(self, "Import Sets",
-            "Paste in a string exported from another character. Its sets are added to the ones you "
-            .. "already have — nothing is removed, and you're asked set by set before anything with a "
-            .. "name you're already using is replaced.")
+            "Paste a string exported from another character. Its sets are added; you're asked before any set with the same name is replaced.")
     end)
     importBtn:HookScript("OnLeave", function() GameTooltip:Hide() end)
 
@@ -826,11 +823,7 @@ local function buildSideList(parent, onPick)
     importOldBtn:SetScript("OnClick", function() IR.ShowImportOriginalPopup() end)
     importOldBtn:HookScript("OnEnter", function(self)
         IR.OnTooltip(self, "Import From The Original ItemRack",
-            "Copies this character's sets straight out of the original ItemRack addon — no export "
-            .. "string needed.\n\n"
-            .. "|cffffffffBoth addons have to be enabled at the same time|r for this: its sets are only "
-            .. "readable while it's loaded. Once they're across, switch it off under Esc → AddOns.\n\n"
-            .. "Any set here with the same name is replaced.")
+            "Import this character's sets from the original ItemRack addon.\n\n|cffffffffBoth addons must be enabled at once.|r Disable ItemRack afterwards.\n\nSets with the same name are replaced.")
     end)
     importOldBtn:HookScript("OnLeave", function() GameTooltip:Hide() end)
 
@@ -847,9 +840,7 @@ local function buildSideList(parent, onPick)
     end)
     quickBindBtn:HookScript("OnEnter", function(self)
         IR.OnTooltip(self, "Quick Keybind",
-            "Bind keys to sets without loading them: hover a set in the list below and press the key "
-            .. "you want.\n\n"
-            .. "Escape finishes. Delete clears the hovered set's binding.")
+            "Bind keys to sets: hover a set in the list and press a key.\n\nEscape finishes. Delete clears the binding.")
     end)
     quickBindBtn:HookScript("OnLeave", function() GameTooltip:Hide() end)
 
@@ -1188,15 +1179,10 @@ local function buildAutoPanel(parent)
     header:SetText("Auto Re-Equip")
     UI.tint(header, C.red)
 
-    local hint = panel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    hint:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -2)
-    hint:SetWidth(AUTO_W - 16)
-    hint:SetJustifyH("LEFT")
-    hint:SetText("Put your gear back on after a worn item is used and goes on cooldown. "
-        .. "Nothing can be swapped in combat, so one that comes due mid-fight waits for the end of it.")
+    UI.infoIcon(header, "Re-equip your gear after a worn on-use item goes on cooldown. Waits for combat to end.")
 
     local gadgetHdr = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    gadgetHdr:SetPoint("TOPLEFT", hint, "BOTTOMLEFT", 0, -10)
+    gadgetHdr:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -10)
     gadgetHdr:SetText("Gadgets")
     UI.tint(gadgetHdr, C.red)
 
@@ -1230,8 +1216,8 @@ local function buildAutoPanel(parent)
     for _, slot in ipairs(IR.AutoSwapSlots) do
         local real = IR.SlotInfo[slot].real
         prev = addBox(prev, gap, real,
-            "Whenever the item worn in " .. real .. " is used and goes on cooldown, put back "
-            .. "whatever that slot held before it.",
+            "Whenever the item worn in " .. real .. " is used, re-equip what that "
+            .. "slot held before.",
             function() return IR.AutoSwapSlotEnabled(slot) end,
             function(on) IR.SetAutoSwapSlot(slot, on) end)
         gap = 0
@@ -1701,8 +1687,7 @@ end
 function IR.ShowImportSetsPopup()
     showTextPopup({
         title      = "Import Item Rack Sets",
-        hint       = "Paste a string exported from another character. The sets in it are added to the "
-            .. "ones you already have — nothing is removed.",
+        hint       = "Paste a string exported from another character. Its sets are added; nothing is removed.",
         actionText = "Import",
         onAction   = function(_, text)
             -- Second return is the clash list on success, the error on
@@ -1719,9 +1704,7 @@ function IR.ShowImportSetsPopup()
 
             showCheckListPopup({
                 title      = "Sets With The Same Name",
-                hint       = "These sets already exist on this character. Tick the ones the imported "
-                    .. "version should replace — anything left unticked keeps the set you have now.\n"
-                    .. "Every other set in the string is imported either way.",
+                hint       = "These sets already exist. Tick the ones to replace; unticked ones are kept.\nAll other sets are imported.",
                 items      = setListItems(conflicts, incoming),
                 actionText = "Import",
                 onAction   = function(keys)
@@ -1848,7 +1831,7 @@ local function buildFrame()
     end
     lock:HookScript("OnEnter", function(self)
         IR.OnTooltip(self, "Lock Bars",
-            "Stop Item Rack's bars and menus being dragged, and hide their control buttons.")
+            "Lock bars and menus in place and hide their control buttons.")
     end)
     lock:HookScript("OnLeave", function() GameTooltip:Hide() end)
     f.lock = lock
@@ -1880,9 +1863,7 @@ local function buildFrame()
     bind:SetPoint("LEFT", 4, 0)
     bind:HookScript("OnEnter", function(self)
         IR.OnTooltip(self, "Bind Key",
-            "Give the set above a key of its own. Pressing it equips the set from anywhere.\n\n"
-            .. "A binding shown as |cffff8800(inactive)|r is saved but isn't live — something else "
-            .. "has taken the key, or the UI needs reloading for it to apply again.")
+            "Bind a key that equips this set from anywhere.\n\n|cffff8800(inactive)|r means the key is taken by something else or needs a /reload.")
     end)
     bind:HookScript("OnLeave", function() GameTooltip:Hide() end)
     f.bindBtn = bind
@@ -1898,9 +1879,7 @@ local function buildFrame()
     end)
     slotBind:HookScript("OnEnter", function(self)
         IR.OnTooltip(self, "Slot Keybinding",
-            "Bind keys to the movable Item Rack buttons. Hover a button and press the key you want; "
-            .. "the key uses whatever that slot is wearing at the time.\n\n"
-            .. "Move this window first if it's sitting over the buttons you want to bind.")
+            "Bind keys to Item Rack buttons: hover a button and press a key. The key uses whatever that slot holds.\n\nMove this window if it covers the buttons.")
     end)
     slotBind:HookScript("OnLeave", function() GameTooltip:Hide() end)
     f.slotBindBtn = slotBind
@@ -1976,9 +1955,7 @@ local function buildFrame()
     end)
     sideToggle:HookScript("OnEnter", function(self)
         IR.OnTooltip(self, "Set List",
-            "Show every set in a list beside this window. Click one to load it, or drag it to reorder.\n\n"
-            .. "The order you pick here is also the order sets appear in the dropdown above and in the "
-            .. "pop-out menu on the set button.")
+            "Show all sets in a list beside this window. Click to load, drag to reorder.\n\nThe order is also used in the dropdown and the set menu.")
     end)
     sideToggle:HookScript("OnLeave", function() GameTooltip:Hide() end)
 
@@ -2006,8 +1983,7 @@ local function buildFrame()
     end)
     autoToggle:HookScript("OnEnter", function(self)
         IR.OnTooltip(self, "Auto Re-Equip",
-            "Which slots put their previous item back on once the one worn in them has been used: "
-            .. "rocket boots, a rocket helmet, or any on-use armour you like.")
+            "Slots that re-equip their previous item after the worn one is used (e.g. rocket boots).")
     end)
     autoToggle:HookScript("OnLeave", function() GameTooltip:Hide() end)
 
@@ -2024,8 +2000,7 @@ local function buildFrame()
     newBtn:SetPoint("TOPRIGHT")
     newBtn:HookScript("OnEnter", function(self)
         IR.OnTooltip(self, "New Set",
-            "Clear the editor to start a new set: type its name, click the slots it should "
-            .. "equip, pick an icon, then Save.")
+            "Clear the editor to start a new set: name it, pick slots and an icon, then Save.")
     end)
     newBtn:HookScript("OnLeave", function() GameTooltip:Hide() end)
 
@@ -2288,8 +2263,7 @@ local function buildFrame()
     condHint:SetPoint("BOTTOMLEFT", 10, 10)
     condHint:SetPoint("RIGHT", -10, 0)
     condHint:SetJustifyH("LEFT")
-    condHint:SetText("Click a slot to include it, then hover it and pick the item to swap in. "
-        .. "Slots left out keep whatever the set itself equips.")
+    condHint:SetText("Click a slot to include it, then hover it to pick the item to swap in. Other slots use the set's own items.")
 
     -- Whether the conditional currently holds is asked once a second while the
     -- page is up: cheap (two tooltip scans), and it makes the readout answer the

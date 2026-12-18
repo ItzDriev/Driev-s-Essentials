@@ -47,6 +47,8 @@ end
 -- right panel mirrors it near the bottom-right.
 local PANEL_1 = copy(PANEL_DEFAULTS)
 PANEL_1.px, PANEL_1.py = 4, 27
+-- The left panel ships on; it still only shows once "Enable Chat System" is.
+PANEL_1.enabled = true
 
 local PANEL_2 = copy(PANEL_DEFAULTS)
 PANEL_2.px, PANEL_2.py = 1203, 27

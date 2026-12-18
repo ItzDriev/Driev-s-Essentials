@@ -238,6 +238,13 @@ local active = {}   -- [unit token]          = our frame
 -- aura event has no way back to a plate without this.
 local byGUID = {}
 
+-- The threat indicators — the light drawn round a plate from the
+-- threatIndicator block. Declared up here because buildPlate builds their
+-- textures; filled in after the colouring section, next to the threat helpers
+-- it reads. One table rather than a local apiece, for the reason Cast and
+-- Icons are tables: this chunk is one local short of Lua's 200.
+local Aggro = {}
+
 -- ── Aura rows ────────────────────────────────────────────────────────────────
 -- One row per aura kind, sized to fit however many icons show; the growth
 -- setting picks which edge pins to the bar.
@@ -330,6 +337,9 @@ local function setPlateLevel(f, level)
     end
     -- Above every one of them: see buildPlate. This is the top of the plate.
     if f.indLayer then f.indLayer:SetFrameLevel(level + 8) end
+    -- And the bottom: the threat glow shares `f`'s own level, under the bar and
+    -- its outlines, so whatever of it falls inside the plate is hidden by them.
+    if f.aggroLayer then f.aggroLayer:SetFrameLevel(level) end
 end
 
 local function buildPlate(base)
@@ -592,6 +602,9 @@ local function buildPlate(base)
     -- that do. Special frames append themselves as they're built.
     f.iconRows = { f.auraRows.buffs, f.auraRows.debuffs, f.bossRow }
 
+    -- The threat glow's textures, on a frame of their own under the bar.
+    Aggro.build(f)
+
     f.baseLevel = lvl
     setPlateLevel(f, lvl)
     return f
@@ -729,9 +742,14 @@ local function updateStyle(f)
     -- setting an element doesn't carry comes from here.
     local base = generalFont(g)
 
-    local w = (tonumber(grp.width)  or 124)
-    local h = (tonumber(grp.height) or 12)
+    -- A Specific Unit override replaces the unit type's own size where ticked.
+    local ov = f.override
+    local w = (tonumber(ov and ov.useWidth  and ov.width)  or tonumber(grp.width)  or 124)
+    local h = (tonumber(ov and ov.useHeight and ov.height) or tonumber(grp.height) or 12)
     f:SetSize(w, h)
+    -- Kept for the threat glow, which is sized off the bar: `f` hangs off a
+    -- restricted base plate, so asking it for its size isn't allowed.
+    f.barW, f.barH = w, h
 
     -- Plate bases hang off WorldFrame, not UIParent, so nothing on them is touched
     -- by the interface scale. Folding UIParent's effective scale in puts plates in
@@ -739,7 +757,8 @@ local function updateStyle(f)
     -- pixel. Without it, at WorldFrame's scale of 1 one UI unit is ~1.9 physical
     -- pixels at 1440p and borders could only snap to 2px, 4px, 6px.
     local ui = uiScale()
-    local scale = ui * pct(g.scale, 100) * pct(grp.scale, 100)
+    local scale = ui * pct(g.scale, 100)
+        * pct(ov and ov.useScale and ov.scale or grp.scale, 100)
     if scale <= 0 then scale = 1 end
     f.decoScale = ui
     -- No target multiplier here: the engine grows the target's BASE plate by
@@ -1108,6 +1127,600 @@ local function threatColor(d, unit)
     return c.noThreat, false, false
 end
 
+-- ── Threat indicators ────────────────────────────────────────────────────────
+-- The threatIndicator block: light drawn round the plate, never on the bar, so
+-- it runs on top of whichever of threat or armor colouring has the bar. Each
+-- look is a halo texture with a core texture over it, both drawn additively
+-- (see Data.THREAT_INDICATOR_ART):
+--
+--   meter     – one strip standing on the plate's top edge
+--   warning   – an outline round the plate, its corners bending out round
+--               the target indicator's pins when there are any; joinSides
+--               swaps in art whose sides run on from pin to pin, and each
+--               thickness past 1 has art of its own too
+--   overaggro – a nine-slice of the red art
+--
+-- That is mode "full", each look at its own stage. In mode "single" one look
+-- stands for both of the last two stages, drawn whole and recoloured for each.
+--
+-- The outline's sixteen textures are shared by the two looks — a plate is
+-- never warning and overaggro at once — so changing look is a texture swap.
+-- All of it is pinned to the corners of the outermost ring drawn round the bar
+-- (the target highlight while it shows, else the border, else the bar) and
+-- never measured: these plates are restricted regions. Sizes come from the
+-- settings that drew things instead.
+
+-- Which cell of an atlas each outline piece shows, as indices into
+-- { 0, u1, u2, 1 } across and { 0, v1, v2, 1 } down: the corners TL TR BL BR,
+-- then the top and bottom bands, then the left and right sides.
+Aggro.CELLS = {
+    { 1, 2, 1, 2 }, { 3, 4, 1, 2 }, { 1, 2, 3, 4 }, { 3, 4, 3, 4 },
+    { 2, 3, 1, 2 }, { 2, 3, 3, 4 }, { 1, 2, 2, 3 }, { 3, 4, 2, 3 },
+}
+-- Seconds a tank-mode plate keeps its scan of the group before redoing it.
+Aggro.SCAN_EVERY = 0.5
+-- The settings page's demo: seconds of the meter climbing, then of overaggro.
+-- With one look picked there is no climb to watch: DEMO_GAP seconds of nothing,
+-- then DEMO_HOLD of each stage.
+Aggro.DEMO_CLIMB, Aggro.DEMO_HOLD, Aggro.DEMO_GAP = 4, 2, 1
+
+-- Called once per plate from buildPlate. The layer shares `f`'s frame level
+-- (setPlateLevel), under the bar and its outlines.
+function Aggro.build(f)
+    local layer = CreateFrame("Frame", nil, f)
+    layer:SetAllPoints(f)
+    f.aggroLayer = layer
+
+    local function piece(sub)
+        local t = layer:CreateTexture(nil, "ARTWORK", nil, sub)
+        t:SetBlendMode("ADD")
+        t:Hide()
+        return t
+    end
+
+    -- [1-8] the halo, [9-16] its core, cell for cell over it.
+    local ring = {}
+    for i = 1, 16 do ring[i] = piece(i > 8 and 2 or 1) end
+    for i = 9, 16 do ring[i]:SetAllPoints(ring[i - 8]) end
+    -- The bands and sides span between the corners, so the corners are the
+    -- only pieces ever pinned to the plate or sized (Aggro.paintRing).
+    local tl, tr, bl, br = ring[1], ring[2], ring[3], ring[4]
+    ring[5]:SetPoint("TOPLEFT", tl, "TOPRIGHT")
+    ring[5]:SetPoint("BOTTOMRIGHT", tr, "BOTTOMLEFT")
+    ring[6]:SetPoint("TOPLEFT", bl, "TOPRIGHT")
+    ring[6]:SetPoint("BOTTOMRIGHT", br, "BOTTOMLEFT")
+    ring[7]:SetPoint("TOPLEFT", tl, "BOTTOMLEFT")
+    ring[7]:SetPoint("BOTTOMRIGHT", bl, "TOPRIGHT")
+    ring[8]:SetPoint("TOPLEFT", tr, "BOTTOMLEFT")
+    ring[8]:SetPoint("BOTTOMRIGHT", br, "TOPRIGHT")
+    f.aggroRing = ring
+
+    f.aggroMeter = piece(1)
+    f.aggroMeterCore = piece(2)
+    f.aggroMeterCore:SetAllPoints(f.aggroMeter)
+end
+
+-- The ring the art hugs, as the two regions whose outer corners are its own:
+-- the top one's TOPLEFT and TOPRIGHT, the bottom one's BOTTOMLEFT and RIGHT.
+-- (Each border's top and bottom strips run the full width, corners included.)
+function Aggro.rect(f)
+    if f.glow.top:IsShown() then return f.glow.top, f.glow.bottom end
+    if f.borderOn then return f.border.top, f.border.bottom end
+    return f.health, f.health
+end
+
+-- How big the art is drawn: the height of the bar it was drawn for, scaled to
+-- this plate's bar, times the look's own size setting.
+function Aggro.scale(f, look)
+    return (f.barH or 12) / Data.THREAT_INDICATOR_REF_BAR * pct(look.size, 100)
+end
+
+-- One screen pixel in the art's units (PixelUtil's own sum, as the execute
+-- marker does it). Without PixelUtil, one unit.
+function Aggro.pixel(f)
+    local es = f.aggroLayer:GetEffectiveScale()
+    local factor = PixelUtil and PixelUtil.GetPixelToUIUnitFactor
+        and PixelUtil.GetPixelToUIUnitFactor()
+    if factor and factor > 0 and es and es > 0 then return factor / es end
+    return 1
+end
+
+-- Puts a piece of the art on the pixel grid with its texture coordinates left
+-- exactly as given, so the whole-pixel sizes above hold and the lines stay
+-- where wrapCoords set them. After SetTexture and the rest, which can reset it.
+function Aggro.snap(t)
+    if t.SetSnapToPixelGrid then
+        t:SetSnapToPixelGrid(true)
+        t:SetTexelSnappingBias(0)
+    end
+end
+
+-- How far the ring the art hugs stands out from the bar, in plate pixels, from
+-- the settings layoutPlateBorders drew it with. Its strips are on `deco`,
+-- which counter-scales against the plate.
+function Aggro.ringWidth(f, top)
+    if top == f.health then return 0 end
+    local d = cfg()
+    local tgt = d.target or {}
+    local w = math.max(0, math.floor((tonumber(d.general.borderSize) or 1) + 0.5))
+    if top == f.glow.top then
+        w = w + math.max(1, math.floor((tonumber(tgt.highlightSize) or 2) + 0.5))
+    end
+    return w * (f.decoScale or 1) / (f.curScale or 1)
+end
+
+-- How far the target indicator's pins poke out past the outline's frame, in
+-- the art's reference pixels, and the head the art is drawn round (the
+-- preset's wrap.head, "" for Silver's); nil when there are none to go round.
+-- Read off updateIndicator's own cache (which preset is up, and the bar height
+-- it was scaled for), so it agrees with what is on screen. A preset's wrap.r
+-- is how far its pin's head reaches out from the bar's corner along each axis.
+function Aggro.pinReach(f, s, ring, n)
+    local st, pins = f.indState, f.indCorners
+    if not (st and pins and pins[1]:IsShown()) then return nil end
+    local preset = Data.TARGET_INDICATORS[st.style or "None"]
+    local wrap = preset and preset.wrap
+    if not wrap then return nil end
+    local scale = (not preset.autoScale and preset.scale)
+        or ((st.height or 0) / (preset.autoScale and preset.height or 10))
+    return (wrap.r * scale - ring + n) / s, wrap.head or ""
+end
+
+-- The warning outline's shape on this plate: the art keys for the pin head it
+-- goes round (a Data.THREAT_OUTLINE_KEYS entry), the variant (0 = the plain
+-- corner, else the one drawn for the nearest pin reach), and how far its
+-- corners reach in past the frame, in reference pixels — all the art has,
+-- unless the plate is too small (or the art too big) for two to fit. A look
+-- set to ignore the pins keeps the plain corner, as if there were none.
+function Aggro.wrapShape(f, look)
+    local s, n = Aggro.scale(f, look), f.aggroInset or 0
+    local ring = Aggro.ringWidth(f, f.aggroTop)
+    local q, head
+    if not look.ignorePins then q, head = Aggro.pinReach(f, s, ring, n) end
+    local keys = Data.THREAT_OUTLINE_KEYS[head or ""] or Data.THREAT_OUTLINE_KEYS[""]
+    local art = Data.THREAT_INDICATOR_ART[keys.plain[1]]
+    local v, miss = 0, math.huge
+    for i = 1, q and #art.pinQ or 0 do
+        local m = math.abs(q - art.pinQ[i])
+        if m <= miss then v, miss = i - 1, m end
+    end
+    local room = math.min(f.barH or 12, f.barW or 124) + 2 * (ring - n)
+    return keys, v, math.max(0, math.min(art.E, room / (2 * s)))
+end
+
+-- Texture coordinates, { left, right, top, bottom } per outline piece in
+-- Aggro.CELLS order, for a nine-slice atlas.
+function Aggro.nineCoords(art)
+    local u1, v1 = art.cw / art.W, art.ch / art.H
+    local us, vs = { 0, u1, 1 - u1, 1 }, { 0, v1, 1 - v1, 1 }
+    local tc = {}
+    for i = 1, 8 do
+        local c = Aggro.CELLS[i]
+        tc[i] = { us[c[1]], us[c[2]], vs[c[3]], vs[c[4]] }
+    end
+    return tc
+end
+
+-- The same for the warning atlas: variant `v`, its corners cut `e` reference
+-- pixels in past the frame (THREAT_INDICATOR_ART explains the layout), each
+-- corner `k` screen pixels square and pinned `o` in from the ring. The right
+-- corners are the left ones mirrored; a band is one column of the inner
+-- gutter stretched along the edge, a side one row of it.
+--
+-- Each edge's hot line is then slid onto the pixel grid, as a border strip
+-- sits on it by being whole pixels. Left where the art put it, one edge's
+-- line landed on a row of pixels and the next straddled two, softer and
+-- wider, so the outline looked uneven. Where it goes is worked from the exact
+-- scale (`sp` screen pixels to a reference pixel, `np` the frame's inset in
+-- screen pixels), not from `k` and `o`: those are rounded on their own, and
+-- with a line placed off them it hopped a pixel out and back in again as the
+-- target grew, the two roundings taking turns.
+function Aggro.wrapCoords(art, v, e, k, o, sp, np)
+    local S, P, W = art.cell, art.pad, art.size
+    local reach = (art.C + e) / (art.C + art.E) * (S - 2 * P)
+    local x, yt = (v % 4) * S, math.floor(v / 4) * S
+    local yb = yt + 2 * S
+    -- `d`: where the art puts the line's middle, in pixels in from the
+    -- corner's outer edge (a thicker line grows outwards, so its middle is
+    -- half that further out). `want`: where it goes instead, `wide` whole
+    -- pixels across with one edge on the pixel seam nearest where the exact
+    -- scale puts that edge: the inner one (facing the ring) when it clears
+    -- the ring, else the outer one. That edge's distance from the ring's edge
+    -- only grows with the plate, and a line a pixel wider spreads away from
+    -- it, so the line never steps back mid-growth, as rounding its middle
+    -- did when its width changed. The slide that gets it there stays inside
+    -- the cell.
+    local per, lines, lw = reach / W / k, art.lines, art.lineW or 0
+    local core = lines.core or 0
+    local width = (lw + core) * sp
+    local wide = math.max(1, math.floor(width + 0.5))
+    local lo, hi = -(S - P - reach) / W, P / W
+    local function slide(line)
+        local d = (art.C - line - lw / 2) * k / (art.C + e)
+        local inner = (line - core / 2) * sp - np
+        if inner >= 0 then
+            inner = math.floor(inner + 0.5)
+        else
+            inner = math.floor(inner + width + 0.5) - wide
+        end
+        local want = k - o - inner - wide / 2
+        return math.max(lo, math.min(hi, (want - d) * per))
+    end
+    local t, b, sd = slide(lines.top), slide(lines.bottom), slide(lines.side)
+    -- Moving a line in is moving the window out: the top's v and both sides'
+    -- u run inwards, the bottom's (stored upside down) run outwards.
+    local uo, uc, us = (x + P) / W - sd, (x + P + reach) / W - sd, (x + S - P / 2) / W
+    local vo, vc, vs = (yt + P) / W - t, (yt + P + reach) / W - t, (yt + S - P / 2) / W
+    local bo, bc = (yb + S - P) / W + b, (yb + S - P - reach) / W + b
+    return {
+        { uo, uc, vo, vc }, { uc, uo, vo, vc }, { uo, uc, bc, bo }, { uc, uo, bc, bo },
+        { us, us, vo, vc }, { us, us, bc, bo }, { uo, uc, vs, vs }, { uc, uo, vs, vs },
+    }
+end
+
+-- Loads one look's art into the outline and lays it out: `key` names the art,
+-- `look` holds its size and brightness and `col` its two colours. Runs when
+-- any of those or its shape changes and on a settings change; a tick where
+-- nothing changed never gets here.
+function Aggro.paintRing(f, key, look, col)
+    local art, ring = Data.THREAT_INDICATOR_ART[key], f.aggroRing
+    local s, e = Aggro.scale(f, look), art.cell and (f.aggroReach or 0) or 0
+    -- In whole screen pixels, as the borders are (layoutBorder): a piece sized
+    -- or pinned in fractions of one rounds to the grid on its own, so the line
+    -- came out thicker on one side than another and wobbled as the plate
+    -- moved. `k` is a corner's size and `o` how far in from the ring it's
+    -- pinned, both in pixels, `o` keeping the art's frame `inset` in.
+    local px = Aggro.pixel(f)
+    local n = (f.aggroInset or 0) / px
+    local k = math.max(1, math.floor((art.C + e) * s / px + 0.5))
+    local o = math.floor(e * k / (art.C + e) + n + 0.5)
+    local tc = art.cell and Aggro.wrapCoords(art, f.aggroVariant or 0, e, k, o, s / px, n)
+        or Aggro.nineCoords(art)
+    local cr, cg, cb = rgb(col.color, 1, 1, 1)
+    local hr, hg, hb = rgb(col.highlight, 1, 1, 1)
+    local a = pct(look.alpha, 100)
+    -- With its glow turned off, the outline's halo is the art's thin rim
+    -- (only the warning's art has one).
+    local haloArt = look.noGlow and art.noGlow or art.halo
+    for i = 1, 8 do
+        local c, halo, core = tc[i], ring[i], ring[i + 8]
+        -- Texture first, then everything it can reset. Trilinear, since the
+        -- art is drawn larger than it ever shows and has to shrink smoothly.
+        halo:SetTexture(haloArt, "CLAMP", "CLAMP", "TRILINEAR")
+        core:SetTexture(art.core, "CLAMP", "CLAMP", "TRILINEAR")
+        halo:SetTexCoord(c[1], c[2], c[3], c[4])
+        core:SetTexCoord(c[1], c[2], c[3], c[4])
+        halo:SetBlendMode("ADD")
+        core:SetBlendMode("ADD")
+        halo:SetVertexColor(cr, cg, cb, a)
+        core:SetVertexColor(hr, hg, hb, a)
+        Aggro.snap(halo)
+        Aggro.snap(core)
+        halo:Show()
+        core:Show()
+    end
+    -- Only the corners are pinned to the ring, reaching C out and `e` in; the
+    -- bands and sides span between them. Anchors follow what they're pinned
+    -- to, so a border growing carries it all along without this re-running;
+    -- the plate rescaling does re-run it (Aggro.update), the pixels being the
+    -- old scale's.
+    local top, bot, size = f.aggroTop, f.aggroBot, k * px
+    o = o * px
+    for i = 1, 4 do
+        ring[i]:SetSize(size, size)
+        ring[i]:ClearAllPoints()
+    end
+    ring[1]:SetPoint("BOTTOMRIGHT", top, "TOPLEFT",      o, -o)
+    ring[2]:SetPoint("BOTTOMLEFT",  top, "TOPRIGHT",    -o, -o)
+    ring[3]:SetPoint("TOPRIGHT",    bot, "BOTTOMLEFT",   o,  o)
+    ring[4]:SetPoint("TOPLEFT",     bot, "BOTTOMRIGHT", -o,  o)
+end
+
+-- The meter at fill `p` (0-1), sized and filled by `m` and coloured by `col`.
+-- Re-drawn only when the fill has moved by a whole percent or the colours have
+-- changed, so a steady threat figure costs nothing per tick.
+function Aggro.paintMeter(f, m, col, p, force)
+    local at = math.floor(p * 100 + 0.5)
+    if f.aggroMeterAt == at and f.aggroMeterCol == col and not force then return end
+    local fresh = force or not f.aggroMeterAt
+    f.aggroMeterAt, f.aggroMeterCol = at, col
+
+    local art = Data.THREAT_INDICATOR_ART.meter
+    local halo, core = f.aggroMeter, f.aggroMeterCore
+    if fresh then
+        halo:SetTexture(art.halo, "CLAMP", "CLAMP", "TRILINEAR")
+        core:SetTexture(art.core, "CLAMP", "CLAMP", "TRILINEAR")
+        halo:SetBlendMode("ADD")
+        core:SetBlendMode("ADD")
+    end
+
+    local h, a, side = art.C * Aggro.scale(f, m), pct(m.alpha, 100), 0
+    if m.fill == "alpha" then
+        a = a * p
+    elseif m.fill == "height" then
+        h = h * p
+    else
+        -- Narrowed from both ends, so it grows out of the middle. Worked off
+        -- the bar's width, not the ring's, which can't be measured; that only
+        -- shifts the ends of a part-full meter by a pixel or so. Faded in over
+        -- the first quarter, or its first sliver would be a bright needle.
+        side = (1 - p) * (f.barW or 124) / 2
+        a = a * math.min(1, p * 4)
+    end
+    -- Whole screen pixels, for the outline's reasons (Aggro.paintRing).
+    local px = Aggro.pixel(f)
+    local n = math.floor((f.aggroInset or 0) / px + 0.5) * px
+    side = math.floor(side / px + 0.5) * px
+    halo:ClearAllPoints()
+    halo:SetPoint("BOTTOMLEFT",  f.aggroTop, "TOPLEFT",   side, -n)
+    halo:SetPoint("BOTTOMRIGHT", f.aggroTop, "TOPRIGHT", -side, -n)
+    halo:SetHeight(math.max(1, math.floor(h / px + 0.5)) * px)
+
+    local cr, cg, cb = rgb(col.color, 1, 1, 1)
+    local hr, hg, hb = rgb(col.highlight, 1, 1, 1)
+    halo:SetVertexColor(cr, cg, cb, a)
+    core:SetVertexColor(hr, hg, hb, a)
+    Aggro.snap(halo)
+    Aggro.snap(core)
+    halo:Show()
+    core:Show()
+end
+
+-- How far the plate's scale may drift from the one the art was painted at, as
+-- a fraction of it, before a frame re-fits the art (Aggro.refit) rather than
+-- leaving it to the slow tick: a twentieth of a pixel on a corner. The
+-- engine eases a target's growth in at about 1% a frame, so every frame of
+-- that re-fits; its distance scaling (Constant size off) creeps slower and is
+-- mostly left to the tick, which takes up whatever is left either way.
+Aggro.REFIT_DRIFT = 0.0025
+
+-- Run every frame there's no slow tick. The art is whole screen pixels at the
+-- scale it was painted at, so while the plate's scale is moving (the target's
+-- growth, or this addon's own scale ease) waiting for the tick left it a few
+-- frames behind the ring and the pins it hugs, each piece then stretched off
+-- the pixel grid and snapping back to it on its own: the outline jumped
+-- about until the plate settled. Nothing to do for a plate showing none of it.
+function Aggro.refit(f)
+    if not (f.aggroLook or f.aggroMeterAt) then return end
+    local was = f.aggroScale or 0
+    if math.abs(f.aggroLayer:GetEffectiveScale() - was) > was * Aggro.REFIT_DRIFT then
+        Aggro.update(f)
+    end
+end
+
+function Aggro.hide(f)
+    local ring = f.aggroRing
+    if not ring then return end
+    if f.aggroLook then
+        for i = 1, 16 do ring[i]:Hide() end
+        f.aggroLook, f.aggroCol = nil, nil
+    end
+    if f.aggroMeterAt then
+        f.aggroMeter:Hide()
+        f.aggroMeterCore:Hide()
+        f.aggroMeterAt, f.aggroMeterCol = nil, nil
+    end
+end
+
+-- One unit's claim on `mob` folded into `best`: its share of the threat it
+-- would take to pull the mob off you. You don't count against yourself.
+function Aggro.claim(u, mob, best)
+    if not UnitExists(u) or UnitIsUnit(u, "player") then return best end
+    local _, _, scaled = UnitDetailedThreatSituation(u, mob)
+    return (scaled and scaled > best) and scaled or best
+end
+
+-- The tank-mode meter: the highest claim anyone else in the group has on the
+-- plate's mob, 0-100. Kept per plate for SCAN_EVERY seconds, since in a raid
+-- it is eighty units' worth of calls.
+function Aggro.challenger(f)
+    local now = GetTime()
+    if f.aggroScanAt and now - f.aggroScanAt < Aggro.SCAN_EVERY then
+        return f.aggroTopClaim or 0
+    end
+    f.aggroScanAt = now
+    local mob, best = f.unit, 0
+    if UnitDetailedThreatSituation then
+        best = Aggro.claim("pet", mob, best)
+        if IsInRaid and IsInRaid() then
+            for i = 1, GetNumGroupMembers() do
+                best = Aggro.claim("raid" .. i, mob, best)
+                best = Aggro.claim("raidpet" .. i, mob, best)
+            end
+        elseif GetNumSubgroupMembers then
+            for i = 1, GetNumSubgroupMembers() do
+                best = Aggro.claim("party" .. i, mob, best)
+                best = Aggro.claim("partypet" .. i, mob, best)
+            end
+        end
+    end
+    f.aggroTopClaim = math.min(100, best)
+    return f.aggroTopClaim
+end
+
+-- Whether the mob is attacking a tank who isn't you: a group member whose role
+-- is Tank (the leader's Role Check, or the Group Finder), or the raid's
+-- assigned main tank. Read off the mob's own target, like mainTankHasAggro and
+-- for the same reason.
+function Aggro.onTank(unit)
+    local target = unit .. "target"
+    if not UnitExists(target) or UnitIsUnit(target, "player") then return false end
+    if UnitGroupRolesAssigned and UnitGroupRolesAssigned(target) == "TANK" then return true end
+    return mainTankHasAggro(unit)
+end
+
+-- What the plate should show: the outline's stage ("warning", "overaggro",
+-- "onTank" or nil) and the meter's fill, 0-1 (nil for no meter).
+--
+-- DPS/healer: the meter is your share of the threat it takes to pull, which
+-- reaches 100 as the mob turns on you. The warning comes on at warnAt, or as
+-- soon as you're over the tank's own figure (status 1); overaggro once the
+-- mob is yours. Short of the warning, a mob a tank is holding is "onTank",
+-- with that stage switched on.
+-- Tank: the meter is the nearest challenger's share instead, and the warning
+-- comes on as they reach warnAt or once your hold is insecure (status 2).
+-- Overaggro means you've lost it — unless it went to another tank: "onTank"
+-- with that stage on, else nothing for the raid's assigned main tank, which
+-- the bar colouring's tank mode treats as fine too.
+function Aggro.read(f, d, ti)
+    local unit = f.unit
+    -- Same gates as the bar colouring: players have no threat table, and a
+    -- mob brawling with someone else isn't yours to have threat on.
+    if not UnitCanAttack("player", unit) or UnitIsPlayer(unit) then return nil, nil end
+    if ti.groupOnly and not (IsInGroup and IsInGroup()) then return nil, nil end
+    if not engagedWithPlayer(unit) then return nil, nil end
+
+    local status, scaled
+    if UnitDetailedThreatSituation then
+        status, scaled = select(2, UnitDetailedThreatSituation("player", unit))
+    end
+    if status == nil then
+        -- Off the threat table, or no threat API: "is it hitting me?" is all
+        -- that is left to go on (threatColor's fallback).
+        status = UnitIsUnit(unit .. "target", "player") and 3 or 0
+        scaled = status == 3 and 100 or 0
+    end
+    local warnAt = tonumber(ti.warnAt) or 80
+    local tanks = type(ti.onTank) == "table" and ti.onTank.enabled
+
+    if d.threat and d.threat.tankMode then
+        if status < 2 then
+            if tanks and Aggro.onTank(unit) then return "onTank", nil end
+            if mainTankHasAggro(unit) then return nil, nil end
+            return "overaggro", 1
+        end
+        local top = Aggro.challenger(f)
+        return (status == 2 or top >= warnAt) and "warning" or nil, top / 100
+    end
+
+    scaled = math.min(100, math.max(0, tonumber(scaled) or 0))
+    if status >= 2 then return "overaggro", 1 end
+    if status == 1 or scaled >= warnAt then return "warning", scaled / 100 end
+    return (tanks and Aggro.onTank(unit)) and "onTank" or nil, scaled / 100
+end
+
+-- The settings page's demo, the same on every plate: the meter climbing for
+-- DEMO_CLIMB seconds (the warning coming on as it passes warnAt, the on-a-tank
+-- stage before that if it's on), then DEMO_HOLD seconds of overaggro, round
+-- and round. In "single" mode each stage gets as long as the others instead,
+-- after a gap.
+function Aggro.demoState(ti)
+    local t = GetTime() - Aggro.demo
+    local tank = type(ti.onTank) == "table" and ti.onTank.enabled and "onTank" or nil
+    if ti.mode == "single" then
+        t = t % (Aggro.DEMO_GAP + (tank and 3 or 2) * Aggro.DEMO_HOLD)
+        if t < Aggro.DEMO_GAP then return nil, 0 end
+        local i = math.floor((t - Aggro.DEMO_GAP) / Aggro.DEMO_HOLD)
+        if tank and i == 0 then return tank, 1 end
+        return i < (tank and 2 or 1) and "warning" or "overaggro", 1
+    end
+    t = t % (Aggro.DEMO_CLIMB + Aggro.DEMO_HOLD)
+    if t >= Aggro.DEMO_CLIMB then return "overaggro", 1 end
+    local p = t / Aggro.DEMO_CLIMB
+    return (p * 100 >= (tonumber(ti.warnAt) or 80)) and "warning" or tank, p
+end
+
+-- Run every slow tick and whenever the ring round the bar can have changed.
+-- `force` repaints everything from settings: a settings change, or a plate
+-- that has just been handed a new unit.
+function Aggro.update(f, force)
+    if not f.aggroRing then return end
+    local d = cfg()
+    local ti = d and d.threatIndicator
+    if not (ti and ti.enabled and f.unit and not f.nameOnly) then
+        Aggro.hide(f)
+        return
+    end
+
+    local state, p
+    if Aggro.demo then
+        state, p = Aggro.demoState(ti)
+    else
+        state, p = Aggro.read(f, d, ti)
+    end
+
+    -- What to draw: the outline's art, the settings it is sized by and its
+    -- colours, then the meter's settings, colours and fill. All three looks:
+    -- the state's own, with the meter beside it unless overaggro is lit, where
+    -- it would only be saying "full"; on a tank, the warning's outline in the
+    -- on-a-tank colours. One look: that one alone, drawn whole in the colours
+    -- of the stage reached, and nothing before the warning stage (or the
+    -- on-a-tank one).
+    local art, look, col, meter, mcol, fill
+    local one = ti.mode == "single" and ti.single
+    if type(one) == "table" then
+        local stage
+        if state == "onTank" then
+            stage = ti.onTank
+        elseif state then
+            stage = one[state == "overaggro" and "over" or "close"]
+        end
+        if type(stage) == "table" and one.look == "meter" then
+            meter, mcol, fill = one, stage, 1
+        elseif type(stage) == "table" then
+            art, look, col = one.look == "overaggro" and "overaggro" or "warning", one, stage
+        end
+    else
+        if state == "onTank" then
+            art, col = "warning", ti.onTank
+            look = type(ti.warning) == "table" and ti.warning or col
+        else
+            look = state and ti[state]
+            if type(look) == "table" and look.enabled ~= false then
+                art, col = state, look
+            else
+                look = nil
+            end
+        end
+        local m = ti.meter
+        if type(m) == "table" and m.enabled ~= false and art ~= "overaggro" then
+            meter, mcol, fill = m, m, p
+        end
+    end
+
+    -- The art is whole screen pixels at the scale it was drawn at, so the game
+    -- rescaling the plate (growing the target's) means drawing it again.
+    local top, bot = Aggro.rect(f)
+    local inset = tonumber(ti.inset) or 0
+    local es = f.aggroLayer:GetEffectiveScale()
+    local moved = force or top ~= f.aggroTop or inset ~= f.aggroInset
+        or math.abs(es - (f.aggroScale or 0)) > 0.0001
+    f.aggroTop, f.aggroBot, f.aggroInset, f.aggroScale = top, bot, inset, es
+
+    -- The warning outline's corners also follow the target indicator's pins,
+    -- which come and go with the target and grow with the bar: each pin head
+    -- has its own art, as do the outline with its sides joined and each
+    -- thicker line, all laid out the same.
+    local reshaped = false
+    if art == "warning" then
+        local keys, v, e = Aggro.wrapShape(f, look)
+        keys = keys[look.joinSides and "joined" or "plain"]
+        local n = math.floor(tonumber(look.thickness) or 1)
+        art = keys[math.max(1, math.min(#keys, n))]
+        reshaped = v ~= f.aggroVariant or e ~= f.aggroReach
+        f.aggroVariant, f.aggroReach = v, e
+    end
+
+    -- Colours are compared as tables: every stage has its own, so a new one
+    -- means the stage has moved on.
+    if art ~= f.aggroLook or col ~= f.aggroCol or (art and (moved or reshaped)) then
+        if art then
+            Aggro.paintRing(f, art, look, col)
+        else
+            for i = 1, 16 do f.aggroRing[i]:Hide() end
+        end
+        f.aggroLook, f.aggroCol = art, col
+    end
+
+    if fill and fill > 0 then
+        Aggro.paintMeter(f, meter, mcol, math.min(1, fill), moved)
+    elseif f.aggroMeterAt then
+        f.aggroMeter:Hide()
+        f.aggroMeterCore:Hide()
+        f.aggroMeterAt, f.aggroMeterCol = nil, nil
+    end
+end
+
 -- Reused rather than allocated per call: this runs for every plate ten times a
 -- second, and the result is consumed immediately by the caller.
 local classScratch = { 1, 1, 1 }
@@ -1280,6 +1893,11 @@ local function updateColor(f)
     if armorColor and (npcColor == nil or d.armor.overrideNpcColor) then
         base = armorColor
     end
+    -- A Specific Unit colour is the most deliberate of the three, so it beats
+    -- both. It stands where they do, so threat still takes it over only on the
+    -- same terms as an NPC List colour.
+    local ov = f.override
+    if ov and ov.useColor and type(ov.color) == "table" then base = ov.color end
 
     local tc, alarm, warning = threatColor(d, f.unit)
 
@@ -1301,7 +1919,16 @@ local function updateColor(f)
         chosen = tc or base or reactionColor(d, f.unit, f.kind)
     end
 
-    f.health:SetStatusBarColor(rgb(chosen, 0.85, 0.16, 0.16))
+    local r, g, b = rgb(chosen, 0.85, 0.16, 0.16)
+    -- The target highlight sits over every source above. Asked of the unit
+    -- rather than f.isTarget: plate setup runs this before updateTarget.
+    local t = d.target
+    if t and t.enabled and t.barHighlight and UnitIsUnit(f.unit, "target") then
+        local hr, hg, hb = rgb(t.barHighlightColor, 1, 1, 1)
+        local k = math.max(0, math.min(1, pct(t.barHighlightAlpha, 100)))
+        r, g, b = r + (hr - r) * k, g + (hg - g) * k, b + (hb - b) * k
+    end
+    f.health:SetStatusBarColor(r, g, b)
 end
 
 -- ── Per-plate updates ────────────────────────────────────────────────────────
@@ -1431,7 +2058,9 @@ local function updateName(f)
     local g = (cfg() or {}).general
 
     if grp.showName ~= false then
-        local name = Data.GetNpcName(f.npcID) or UnitName(unit) or ""
+        local ov = f.override
+        local name = (ov and ov.rename and ov.rename ~= "" and ov.rename)
+            or Data.GetNpcName(f.npcID) or UnitName(unit) or ""
         local limit = tonumber(grp.truncateName) or 0
         if limit > 0 and #name > limit then name = name:sub(1, limit) .. ".." end
         f.name:SetText(name)
@@ -1457,6 +2086,9 @@ local function updateName(f)
         -- Class colour wins where it applies; the font block's colour is what the
         -- name falls back to, which is where the white this used to force went.
         local cc = grp.classColorName and UnitIsPlayer(unit) and classColorFor(unit)
+        -- A Specific Unit name colour beats the class colour: it was picked for
+        -- this one unit.
+        if ov and ov.useNameColor and type(ov.nameColor) == "table" then cc = ov.nameColor end
         if cc then
             f.name:SetTextColor(cc[1], cc[2], cc[3])
         elseif g then
@@ -3677,7 +4309,10 @@ local function updateAlpha(f)
     local t = d.target or {}
     local g = d.general
 
-    local alpha = pct(g.alpha, 100)
+    -- A Specific Unit opacity replaces the overall one; the dims below still
+    -- multiply on top of it.
+    local ov = f.override
+    local alpha = pct(ov and ov.useAlpha and ov.alpha or g.alpha, 100)
     if t.enabled then
         if f.isTarget then
             alpha = alpha * pct(t.alpha, 100)
@@ -3734,7 +4369,15 @@ local function updateTarget(f)
 
     -- The border counter-scale for the engine's target growth lives in
     -- updateStyle, so only re-run it when the flag flips.
-    if wasTarget ~= isTarget then updateStyle(f) end
+    if wasTarget ~= isTarget then
+        updateStyle(f)
+        -- The target bar highlight, now rather than at the next slow tick.
+        updateColor(f)
+    end
+    -- The threat glow hugs that ring and bends round the indicator's pins, so
+    -- it follows both now rather than at the next tick. Last: how far the ring
+    -- stands out comes from updateStyle's counter-scale.
+    Aggro.update(f)
 end
 
 -- ── Cast bar ─────────────────────────────────────────────────────────────────
@@ -3925,6 +4568,9 @@ local function fullUpdate(f)
     updateHealth(f)
     updateColor(f)
     updateTarget(f)
+    -- After updateTarget, which decides the ring the glow hugs. Forced: the
+    -- art, its tint and its size are all re-read from settings here.
+    Aggro.update(f, true)
     Cast.refresh(f)
     Icons.updateRaid(f)
     Icons.updateUnit(f)
@@ -3949,6 +4595,7 @@ local function clearUnit(f)
     if f.guid and byGUID[f.guid] == f then byGUID[f.guid] = nil end
     f.guid = nil
     f.unit, f.npcID, f.kind, f.group = nil, nil, nil, nil
+    f.override = nil
     f.casting, f.castSeen = nil, nil
     -- The flash belongs to the unit that just left, not to whoever lands on this
     -- recycled plate next.
@@ -3984,6 +4631,10 @@ local function clearUnit(f)
     f.hovered = nil
     setBorderShown(f.glow, false)
     hideIndicator(f)
+    -- The glow and the group scan behind the tank meter were both about the
+    -- unit that just left.
+    Aggro.hide(f)
+    f.aggroScanAt, f.aggroTopClaim = nil, nil
 end
 
 -- ── Anchor for other addons ──────────────────────────────────────────────────
@@ -4052,6 +4703,11 @@ local function attach(unit)
     f.group = grp
     f.guid  = UnitGUID(unit)
     f.npcID = npcIDFromGUID(f.guid)
+    -- The Specific Unit entry for this NPC ID or name, or nil. Looked up once here rather
+    -- than per repaint; every settings change comes back through attach via
+    -- refresh, so an entry edited, removed or switched off is picked up there
+    -- and the plate re-derives without it.
+    f.override = Data.UnitOverride(unit, f.npcID)
     if f.guid then byGUID[f.guid] = f end
 
     setBlizzardShown(base, false)
@@ -4619,9 +5275,13 @@ driver:SetScript("OnUpdate", function(_, elapsed)
     for _, f in pairs(active) do
         advanceScale(f, elapsed)
         if hover then updateHover(f, hasMouseover) end
+        -- A slow tick runs the whole update below anyway.
+        if not slow then Aggro.refit(f) end
         if slow then
             updateHealth(f)
             updateColor(f)
+            -- No event to hang this off either: threat moves with every swing.
+            Aggro.update(f)
             Cast.refresh(f)
             Icons.updateRaid(f)
             -- Self-throttling: this only reaches the tooltip every QUEST_RESCAN
@@ -4734,7 +5394,18 @@ driver:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         for _, f in pairs(active) do updateTarget(f) end
     elseif event == "UNIT_NAME_UPDATE" or event == "UNIT_LEVEL" then
         local f = active[arg1]
-        if f then updateName(f) end
+        if f then
+            -- A plate can come up before the client knows the name ("Unknown"),
+            -- so the Specific Unit lookup is redone once it does; a different
+            -- answer touches size, colour and alpha too, not just the name.
+            local ov = Data.UnitOverride(arg1, f.npcID)
+            if ov ~= f.override then
+                f.override = ov
+                fullUpdate(f)
+            else
+                updateName(f)
+            end
+        end
     elseif event == "UNIT_FACTION" then
         local f = active[arg1]
         -- A faction flip can move the unit into a different settings group entirely, so
@@ -4867,6 +5538,16 @@ function NP.SetIconPreview(on)
         -- really is, and the last real answer under it can be minutes old.
         Icons.updateQuest(f, true)
     end
+end
+
+-- And the threat indicators: while the Indicators page is open every plate
+-- plays through them on a loop (Aggro.demoState), so they can be judged with
+-- nothing to fight. Unpersisted like the rest.
+function NP.SetThreatPreview(on)
+    on = on and true or false
+    if (Aggro.demo ~= nil) == on then return end
+    Aggro.demo = on and GetTime() or nil
+    for _, f in pairs(active) do Aggro.update(f, true) end
 end
 
 -- Ten seconds of stand-in target-of-target on every plate. Ends on a clock
@@ -5725,12 +6406,23 @@ if addon.RegisterSlash then
         { "/denp help",             "this list (also /drievnameplates)" },
         { "/denp click",            "outline the hit area on every nameplate" },
         { "/denp dump",             "print the click box measurements and API surface" },
-        { "/denp apply",            "re-apply the plate size and report whether it moved" },
-        { "/denp inset <n>/auto",   "set the hit-test inset live (negative expands)" },
-        { "/denp clickpad [x] [y]", "show or set the click padding around the bar, and what it does to stacking" },
+        { "/denp apply",            "re-apply the plate size and report whether it moved",
+          changes = { "The client's nameplate size and click insets (re-sent)" },
+          note    = "Nothing saved: re-sends what the Nameplates settings already ask for." },
+        { "/denp inset <n>/auto",   "set the hit-test inset live (negative expands)",
+          changes = { "Nameplate hit-test insets (client API, not a CVar)" },
+          note    = "Live only, nothing saved: replaces the automatic inset that follows Nameplates > General > Engine > Click box padding until /denp inset auto or a reload. Click through friendly nameplates still wins on friendly plates." },
+        { "/denp clickpad [x] [y]", "show or set the click padding around the bar, and what it does to stacking",
+          changes = { "Nameplates > General > Engine > Click box padding X",
+                      "Nameplates > General > Engine > Click box padding Y" },
+          note    = "Saved to your profile. Without numbers it only reports." },
         { "/denp padbox [secs]",    "shade that padding on every nameplate on screen for 10 seconds" },
-        { "/denp armortest",        "flat armor on low-level mobs, so the debuff gradient can be watched in the Stockades" },
-        { "/denp targetlog",        "print every target change and what caused it (stays on across reloads)" },
+        { "/denp armortest",        "flat armor on low-level mobs, so the debuff gradient can be watched in the Stockades",
+          changes = { "Nameplates > Coloring > Debuffs > Treat a level range as fixed armor" },
+          note    = "Toggles it on or off. Saved to your profile." },
+        { "/denp targetlog",        "print every target change and what caused it (stays on across reloads)",
+          changes = { "Nameplates target log (no settings page control)" },
+          note    = "Saved to your profile, so it stays on across reloads until run again." },
     })
 end
 

@@ -1,7 +1,7 @@
 ## Interface: 11509
 ## Title: |cfffb2c36Driev's|r |cffffffffEssentials|r
 ## Notes: Customizable settings collection for Classic Era.
-## Version: 1.3.6
+## Version: 2.1.14
 ## Author: Driev
 ## SavedVariables: DrievSettingsDB
 ## IconTexture: Interface\Icons\INV_Misc_Gear_01
@@ -35,3 +35,6 @@ UI.lua
 # page hangs off the Extras tab.
 Ticks.lua
 TicksUI.lua
+
+# Info > Commands: lists the slash commands the loaded modules registered.
+CommandsUI.lua

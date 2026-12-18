@@ -32,7 +32,8 @@ local COL_X = 268   -- left edge of the second column
 -- first element, so setting it here shifts the whole column at once.
 local INSET = 14
 
-local function sectionHeader(parent, text, anchorTo, gap)
+-- `desc` becomes an (i) beside the heading, never text under it.
+local function sectionHeader(parent, text, anchorTo, gap, desc)
     local fs = parent:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     if anchorTo then
         fs:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, -(gap or 16))
@@ -47,6 +48,7 @@ local function sectionHeader(parent, text, anchorTo, gap)
     UI.tintTexture(rule, C.tabBorder)
     rule:SetPoint("TOPLEFT", fs, "BOTTOMLEFT", 0, -4)
     rule:SetSize(520, 1)
+    UI.infoIcon(fs, desc)
     return fs
 end
 
@@ -99,7 +101,7 @@ local function buildGeneralPanel(parent)
     local checks = {}
 
     local enable = optionCheck(panel, checks, "Enable Item Rack", "enabled",
-        "Turn the whole module on or off. With it off nothing works: no buttons, no slot menus, no set editor, no key bindings and no slash commands.",
+        "Turn the whole module on or off.",
         function()
             -- Refresh, not just ApplyEnabled: the key bindings have to be taken
             -- back when the module goes off and handed out again when it comes
@@ -115,15 +117,10 @@ local function buildGeneralPanel(parent)
     blurb:SetJustifyH("LEFT")
     UI.tint(blurb, C.textGrey)
     blurb:SetText(
-        "Hover a slot on the character sheet to pop out every item that fits it — click one to swap.\n"
-        .. "|cffffffffAlt+click|r a character sheet slot to spawn a movable button for it (Alt+click the button to remove it).\n"
-        .. "|cffffffffAlt+click|r the character model in the middle of the sheet to spawn the equipment-set button.\n"
-        .. "New buttons appear in the middle of the screen as a bar of their own.\n"
-        .. "Drag a button to move its whole bar; drag one bar against another to join them. "
-        .. "|cffffffffShift+drag|r pulls a single button out into a bar of its own.\n"
-        .. "Drag a pop-out menu to snap it to any side of its button; |cffffffffright-click|r the menu's "
-        .. "background to flip which way it grows. Each bar remembers its own menu placement.\n"
-        .. "Character sheet menus flip the same way while unlocked, and each slot remembers its own.")
+        "|cffffffffHover|r a character sheet slot to swap items.\n"
+        .. "|cffffffffAlt+click|r a slot to make a button for it, or the character model for a set button.\n"
+        .. "|cffffffffDrag|r a button to move its bar, |cffffffffShift+drag|r to split it off.\n"
+        .. "|cffffffffDrag|r a menu to re-anchor it, |cffffffffright-click|r it to flip its direction.")
 
     local editorBtn = flatButton(panel, "Open Set Editor", 150, 24)
     editorBtn:SetPoint("TOPLEFT", blurb, "BOTTOMLEFT", 0, -10)
@@ -139,7 +136,7 @@ local function buildGeneralPanel(parent)
     resetBtn:SetScript("OnClick", function()
         showConfirmPopup({
             title       = "Reset Buttons",
-            message     = "Remove every Item Rack bar and restore the default scale, padding and lock state? Your sets are not affected.",
+            message     = "Remove all Item Rack bars and reset scale, padding and lock? Sets are kept.",
             confirmText = "Reset",
             onConfirm   = function()
                 IR.ResetButtons()
@@ -149,10 +146,7 @@ local function buildGeneralPanel(parent)
     end)
     resetBtn:HookScript("OnEnter", function(self)
         IR.OnTooltip(self, "Reset Buttons",
-            "Removes every Item Rack bar and the buttons on them, and puts button scale, padding, "
-            .. "transparency, menu scale and the lock back to their defaults.\n\n"
-            .. "Your sets, their icons and their key bindings are not touched — only the on-screen "
-            .. "buttons. Alt+click character sheet slots to spawn them again.")
+            "Remove all bars and their buttons, and reset scale, padding, transparency, menu scale and lock.\n\nSets, icons and keybinds are kept. Alt+click a character sheet slot to add buttons again.")
     end)
     resetBtn:HookScript("OnLeave", function() GameTooltip:Hide() end)
 
@@ -164,9 +158,7 @@ local function buildGeneralPanel(parent)
     unstickBtn:SetScript("OnClick", function() IR.UnstickSwap() end)
     unstickBtn:HookScript("OnEnter", function(self)
         IR.OnTooltip(self, "Unstick Swapping",
-            "Forgets any swap or set-equip Item Rack thinks is still in progress and rebuilds where it "
-            .. "thinks your gear is. Use this if equipping sets stops doing anything, or gear stays shown "
-            .. "as locked with nothing actually happening.\n\nSame as /deir unstick.")
+            "Clear stuck swaps and re-read where your gear is. Use if sets stop equipping or gear stays locked.\n\nSame as /deir unstick.")
     end)
     unstickBtn:HookScript("OnLeave", function() GameTooltip:Hide() end)
 
@@ -174,8 +166,7 @@ local function buildGeneralPanel(parent)
     -- twin: this is the third way into the set editor, alongside Open Set Editor
     -- above it and /sets, and that's what someone looking here is after.
     local editorOnRight = optionCheck(panel, checks, "Right click the set button to open the set editor", "setEditorOnRight",
-        "Right clicking the set button — the one you hover to swap sets — opens the set editor.\n\n"
-        .. "Has no effect while \"Menus on right click\" is on: that claims the right click for the set menu.")
+        "Right-click the set button to open the set editor.\n\nIgnored while \"Menus on right click\" is on.")
     editorOnRight:SetPoint("TOPLEFT", unstickBtn, "BOTTOMLEFT", 0, -10)
     -- Sized to its own label rather than the standard column width: this one is
     -- longer than the labels that share a row with a second column, and the row
@@ -186,31 +177,29 @@ local function buildGeneralPanel(parent)
     -- ── Sets ─────────────────────────────────────────────────────────────────
     local setsHdr = sectionHeader(panel, "Sets", editorOnRight, 18)
 
-    local setsNote = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    setsNote:SetPoint("TOPLEFT", setsHdr, "BOTTOMLEFT", 0, -14)
-    setsNote:SetWidth(520)
-    setsNote:SetJustifyH("LEFT")
-    UI.tint(setsNote, C.textGrey)
-    setsNote:SetText("Equipment sets belong to this character, not to the profile — a set naming gear "
-        .. "another character doesn't own would be no use to them. Everything else here (bars, scale, "
-        .. "padding, menus) is part of the profile. Move sets between characters with these:")
+    UI.infoIcon(setsHdr, "Sets belong to this character, not the profile. Everything else here (bars, scale, padding, menus) is part of the profile. Use Export and Import to move sets between characters.")
 
     -- Both dialogs live with the set editor (ItemRackSets.lua), which has the
     -- same pair of buttons — this tab is the second way in, not a second
     -- implementation.
     local exportBtn = flatButton(panel, "Export Sets", 150, 24)
-    exportBtn:SetPoint("TOPLEFT", setsNote, "BOTTOMLEFT", 0, -10)
+    exportBtn:SetPoint("TOPLEFT", setsHdr, "BOTTOMLEFT", 0, -10)
     exportBtn:SetScript("OnClick", function() IR.ShowExportSetsPopup() end)
 
     local importBtn = flatButton(panel, "Import Sets", 150, 24)
     importBtn:SetPoint("LEFT", exportBtn, "RIGHT", 8, 0)
     importBtn:SetScript("OnClick", function() IR.ShowImportSetsPopup() end)
 
+    local bankPanel = optionCheck(panel, checks, "Set picker at the bank", "bankPanel",
+        "Opening the bank docks a set list beside it. Tick sets and press Swap Sets: their gear comes out of the bank, gear only other sets use goes in.\n\nOnly set gear moves, never worn items.",
+        function() IR.ReflectBankPanel() end)
+    bankPanel:SetPoint("TOPLEFT", exportBtn, "BOTTOMLEFT", 0, -10)
+
     -- ── Character sheet ──────────────────────────────────────────────────────
-    local sheetHdr = sectionHeader(panel, "Character Sheet", exportBtn, 18)
+    local sheetHdr = sectionHeader(panel, "Character Sheet", bankPanel, 18)
 
     local sheetMenus = optionCheck(panel, checks, "Slot menus on the character sheet", "characterSheetMenus",
-        "Pop out a menu of everything that fits a slot when you hover it on the character sheet.")
+        "Pop out a menu of items for a slot when hovering it on the character sheet.")
     sheetMenus:SetPoint("TOPLEFT", sheetHdr, "BOTTOMLEFT", 0, -14)
 
     local menuOnShift = optionCheck(panel, checks, "Menus on Shift only", "menuOnShift",
@@ -218,25 +207,24 @@ local function buildGeneralPanel(parent)
     menuOnShift:SetPoint("TOPLEFT", sheetMenus, "BOTTOMLEFT", 0, -6)
 
     local menuOnRight = optionCheck(panel, checks, "Menus on right click", "menuOnRight",
-        "Open a button's menu by right clicking it rather than hovering it.",
+        "Open button menus on right-click instead of hover.",
         function() IR.ReflectMenuOnRight() end)
     menuOnRight:SetPoint("TOPLEFT", menuOnShift, "BOTTOMLEFT", 0, -6)
 
     local allowEmpty = optionCheck(panel, checks, "Offer an empty slot", "allowEmpty",
-        "Add an \"(empty)\" choice to slot menus so a slot can be cleared.")
+        "Add an \"(empty)\" option to slot menus to unequip the slot.")
     allowEmpty:SetPoint("TOPLEFT", sheetMenus, "TOPLEFT", COL_X, 0)
 
     local hideTradables = optionCheck(panel, checks, "Hide tradable items", "hideTradables",
-        "Keep items that aren't soulbound yet out of the menus — bind-on-equip gear you're carrying to sell or pass on.\n\n"
-        .. "Items that never bind at all, like a guild tabard, are still listed: wearing one can't bind it.")
+        "Hide items that aren't soulbound yet (BoE gear you're carrying).\n\nItems that never bind, like tabards, still show.")
     hideTradables:SetPoint("TOPLEFT", allowEmpty, "BOTTOMLEFT", 0, -6)
 
     local allowHidden = optionCheck(panel, checks, "Allow hiding menu entries", "allowHidden",
-        "Alt+click an item in a menu to hide it. Hold Alt as the menu opens to see hidden entries again.")
+        "Alt+click a menu item to hide it. Hold Alt while a menu opens to show hidden items.")
     allowHidden:SetPoint("TOPLEFT", hideTradables, "BOTTOMLEFT", 0, -6)
 
     local trinketMode = optionCheck(panel, checks, "Trinket menu mode", "trinketMenuMode",
-        "Merge both trinket slots into one menu: left click equips the top trinket, right click the bottom one.")
+        "Merge both trinket slots into one menu. Left-click equips the top slot, right-click the bottom.")
     trinketMode:SetPoint("TOPLEFT", menuOnRight, "BOTTOMLEFT", 0, -6)
 
     local anchorOther = optionCheck(panel, checks, "Anchor to the bottom trinket", "anchorOther",
@@ -247,7 +235,7 @@ local function buildGeneralPanel(parent)
     local swapHdr = sectionHeader(panel, "Swapping", trinketMode, 18)
 
     local equipToggle = optionCheck(panel, checks, "Toggle sets on equip", "equipToggle",
-        "Equipping a set that's already on takes it back off, restoring what it replaced.")
+        "Equipping a set you're already wearing takes it off, restoring the previous gear.")
     equipToggle:SetPoint("TOPLEFT", swapHdr, "BOTTOMLEFT", 0, -14)
 
     local equipOnPick = optionCheck(panel, checks, "Equip while editing a set", "equipOnSetPick",
@@ -255,14 +243,13 @@ local function buildGeneralPanel(parent)
     equipOnPick:SetPoint("TOPLEFT", equipToggle, "BOTTOMLEFT", 0, -6)
 
     local disableAlt = optionCheck(panel, checks, "Let Alt+click pass through", "disableAltClick",
-        "Stop Alt+click on a button removing it, so Alt+click can self-cast instead.",
+        "Alt+click no longer removes buttons, so it can self-cast.",
         function() IR.ReflectAltClick() end)
     disableAlt:SetPoint("TOPLEFT", equipOnPick, "BOTTOMLEFT", 0, -6)
 
     -- Its right-click twin lives up with the Open Set Editor button instead.
     local editorOnLeft = optionCheck(panel, checks, "Left click opens the set editor", "setEditorOnLeft",
-        "Left clicking the set button opens the set editor when there's no set to equip. "
-        .. "With a set equipped, left click still equips it.")
+        "Left-click the set button to open the set editor when there's no set to equip.")
     editorOnLeft:SetPoint("TOPLEFT", equipToggle, "TOPLEFT", COL_X, 0)
 
     -- ── Notifications & tooltips ─────────────────────────────────────────────
@@ -285,15 +272,15 @@ local function buildGeneralPanel(parent)
     setInTip:SetPoint("TOPLEFT", notifyChat, "BOTTOMLEFT", 0, -6)
 
     local showTips = optionCheck(panel, checks, "Show tooltips", "showTooltips",
-        "Show item and set tooltips, including the one you're reading now.")
+        "Show item and set tooltips.")
     showTips:SetPoint("TOPLEFT", notify, "TOPLEFT", COL_X, 0)
 
     local tinyTips = optionCheck(panel, checks, "Tiny tooltips", "tinyTooltips",
-        "Shrink item tooltips to name, charges, durability and cooldown.")
+        "Shorten item tooltips to name, charges, durability and cooldown.")
     tinyTips:SetPoint("TOPLEFT", showTips, "BOTTOMLEFT", 0, -6)
 
     local followTips = optionCheck(panel, checks, "Tooltips at the pointer", "tooltipFollow",
-        "Show tooltips beside the mouse rather than in their usual corner.")
+        "Show tooltips at the mouse instead of the default corner.")
     followTips:SetPoint("TOPLEFT", tinyTips, "BOTTOMLEFT", 0, -6)
 
     -- ── Stuck protection ─────────────────────────────────────────────────────
@@ -302,14 +289,7 @@ local function buildGeneralPanel(parent)
     -- change takes effect on the next swap.
     local stuckHdr = sectionHeader(panel, "Stuck Protection", setInTip, 18)
 
-    local stuckNote = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    stuckNote:SetPoint("TOPLEFT", stuckHdr, "BOTTOMLEFT", 0, -14)
-    stuckNote:SetWidth(520)
-    stuckNote:SetJustifyH("LEFT")
-    UI.tint(stuckNote, C.textGrey)
-    stuckNote:SetText("A swap that reaches the game at a bad moment — right on the heels of another, "
-        .. "or as combat starts — can leave its gear locked until you relog. No addon can undo that; "
-        .. "these keep Item Rack from swapping at those moments. Each is off until you turn it on.")
+    UI.infoIcon(stuckHdr, "A swap sent at a bad moment (right after another, or as combat starts) can lock gear until you relog. These options stop Item Rack swapping at those moments. All are off by default.")
 
     local steppers, dimmed = {}, {}
 
@@ -352,31 +332,25 @@ local function buildGeneralPanel(parent)
     end
 
     local spacingOn = optionCheck(panel, checks, "Space out set swaps", "swapSpacingOn",
-        "Hold each set swap until your gear has sat still for the time beside this. Spamming set "
-        .. "keys then can't fire swaps back to back — the most common way gear gets stuck.",
+        "Wait until gear has settled before each set swap, so spamming set keys can't stack swaps.",
         syncDimmed)
-    spacingOn:SetPoint("TOPLEFT", stuckNote, "BOTTOMLEFT", 0, -12)
+    spacingOn:SetPoint("TOPLEFT", stuckHdr, "BOTTOMLEFT", 0, -12)
     secondsStepper(spacingOn, "swapSpacing", 0.5, 0.1, 3, 0.1, "Swap Spacing",
-        "How long gear has to sit still before the next set swap starts.", "swapSpacingOn")
+        "How long gear must settle before the next swap.", "swapSpacingOn")
 
     local graceOn = optionCheck(panel, checks, "Wait after combat", "combatGraceOn",
-        "Treat the first moments after combat as still in it, so swaps queued during the fight "
-        .. "wait them out. Combat often drops for an instant between pulls and comes straight back, "
-        .. "and a swap sent in that gap is caught in flight.",
+        "Treat the first moments after combat as still in combat, so queued swaps don't fire during a brief drop between pulls.",
         syncDimmed)
     graceOn:SetPoint("TOPLEFT", spacingOn, "BOTTOMLEFT", 0, -8)
     secondsStepper(graceOn, "combatGrace", 1, 0.1, 5, 0.1, "Combat Grace",
-        "How long after combat (or death) ends before queued swaps go ahead.", "combatGraceOn")
+        "Delay after combat (or death) ends before queued swaps run.", "combatGraceOn")
 
     local skipOn = optionCheck(panel, checks, "Skip past stuck locks", "skipStuckLocks",
-        "Stop waiting on an item the game has held locked this long. That item still isn't "
-        .. "touched, but every other swap carries on instead of queuing behind it until you relog.\n\n"
-        .. "Off, Item Rack waits on every lock however long it lasts.",
+        "Stop waiting on an item the game has kept locked this long, so other swaps carry on.\n\nOff: waits on every lock, however long.",
         syncDimmed)
     skipOn:SetPoint("TOPLEFT", graceOn, "BOTTOMLEFT", 0, -8)
     secondsStepper(skipOn, "stuckLockAfter", 5, 2, 30, 1, "Stuck After",
-        "How long a lock has to sit unchanged before it counts as stuck. Lag can hold a real "
-        .. "swap's lock for a second or two, so very low values may jump the gun.", "skipStuckLocks")
+        "How long a lock must last to count as stuck. Very low values may misfire under lag.", "skipStuckLocks")
 
     local giveUpLbl = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     giveUpLbl:SetPoint("TOPLEFT", skipOn, "BOTTOMLEFT", 0, -8)
@@ -384,19 +358,14 @@ local function buildGeneralPanel(parent)
     giveUpLbl:SetText("Give up on a stalled swap after")
     UI.tint(giveUpLbl, C.textWhite)
     secondsStepper(giveUpLbl, "giveUpAfter", 3, 1, 15, 0.5, "Give Up After",
-        "A swap that can't move anything for this long is dropped, with a message saying why, "
-        .. "so it can't hold up every set after it. Time spent waiting on a cast, combat or a "
-        .. "settling lock doesn't count.")
+        "Drop a swap that can't move anything for this long, with a message. Waiting on casts, combat or locks doesn't count.")
 
     local latestOn = optionCheck(panel, checks, "Only the last set pressed", "latestPickWins",
-        "While a swap is still going, a newer set press replaces an older one waiting its turn — "
-        .. "spamming between sets ends on your last choice in one swap, not a swap per press.\n\n"
-        .. "Swaps from events always run in turn.")
+        "A newer set press replaces one still waiting, so spamming sets ends on your last pick.\n\nEvent swaps always run in order.")
     latestOn:SetPoint("TOPLEFT", giveUpLbl, "BOTTOMLEFT", 0, -10)
 
     local returnOn = optionCheck(panel, checks, "Put refused items back", "returnRefused",
-        "If the game won't take an item into a slot, put it straight back where it came from "
-        .. "rather than leaving it on your cursor.")
+        "If an item can't go into a slot, return it to where it came from instead of leaving it on the cursor.")
     returnOn:SetPoint("TOPLEFT", latestOn, "TOPLEFT", COL_X, 0)
 
     shell:HookScript("OnShow", function()
@@ -451,15 +420,9 @@ local function buildLayoutPanel(parent)
     -- ── Defaults for new bars ────────────────────────────────────────────────
     local defHdr = sectionHeader(panel, "Defaults For New Bars")
 
-    local defNote = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    defNote:SetPoint("TOPLEFT", defHdr, "BOTTOMLEFT", 0, -14)
-    defNote:SetWidth(520)
-    defNote:SetJustifyH("LEFT")
-    UI.tint(defNote, C.textGrey)
-    defNote:SetText("These apply to bars created from here on. Existing bars keep their own settings below — "
-        .. "a button docked onto a bar adopts that bar's scale and padding.")
+    UI.infoIcon(defHdr, "Apply to bars created from now on. Existing bars keep their own settings below; a button docked onto a bar takes that bar's scale and padding.")
 
-    local scaleLbl = labelledStepper(panel, defNote, 12, "Button scale", {
+    local scaleLbl = labelledStepper(panel, defHdr, 12, "Button scale", {
         min = 0.5, max = 2, step = 0.01, valueWidth = 34,
         format = function(v) return string.format("%.2f", v) end,
         get    = function() return getData().buttonScale or 1 end,
@@ -520,7 +483,7 @@ local function buildLayoutPanel(parent)
     iconGapLbl:HookScript("OnLeave", function() GameTooltip:Hide() end)
 
     local wrap = optionCheck(panel, checks, "Wrap menus at a fixed size", "setMenuWrap",
-        "Decide yourself how many entries a menu shows before it starts a new row, instead of letting the module choose.")
+        "Set how many entries a menu shows per row, instead of automatic.")
     wrap:SetPoint("TOPLEFT", iconGapLbl, "BOTTOMLEFT", 0, -14)
 
     local wrapLbl = labelledStepper(panel, wrap, 10, "Wrap after", {
@@ -541,24 +504,19 @@ local function buildLayoutPanel(parent)
     hideOOC:SetPoint("TOPLEFT", behHdr, "BOTTOMLEFT", 0, -14)
 
     local showKeys = optionCheck(panel, checks, "Show key bindings", "showHotKeys",
-        "Draw each button's key binding in its corner.\n\n"
-        .. "Bind them with the |cffffffffSlot Keybinding|r button in the set editor: hover a button "
-        .. "and press the key you want.",
+        "Show each button's keybind in its corner.\n\nBind keys with |cffffffffSlot Keybinding|r in the set editor.",
         function() IR.UpdateHotKeys() end)
     showKeys:SetPoint("TOPLEFT", hideOOC, "BOTTOMLEFT", 0, -6)
 
     local showSetName = optionCheck(panel, checks, "Show set name on the set button", "showSetName",
-        "Write the equipped set's name across the bottom of the set button.\n\n"
-        .. "Font and placement are under |cffffffffSet Name Text|r below.",
+        "Show the equipped set's name on the set button.\n\nStyle it under |cffffffffSet Name Text|r.",
         function() IR.UpdateCurrentSet() end)
     showSetName:SetPoint("TOPLEFT", showKeys, "BOTTOMLEFT", 0, -6)
 
     -- No onChange: the menu is rebuilt every time it opens, and it can't be open
     -- while the cursor is in here.
     local showSetMenuNames = optionCheck(panel, checks, "Show set names in the set menu", "showSetMenuNames",
-        "Write each set's name under its icon in the menu the set button opens.\n\n"
-        .. "With it off, hovering a set still names it in the tooltip. Font and placement are "
-        .. "under |cffffffffSet Name Text|r below.")
+        "Show set names under their icons in the set menu.\n\nStyle it under |cffffffffSet Name Text|r.")
     showSetMenuNames:SetPoint("TOPLEFT", showSetName, "BOTTOMLEFT", 0, -6)
 
     local cdCount = optionCheck(panel, checks, "Cooldown numbers", "cooldownCount",
@@ -571,7 +529,7 @@ local function buildLayoutPanel(parent)
     largeNumbers:SetPoint("TOPLEFT", cdCount, "BOTTOMLEFT", 0, -6)
 
     local cd90 = optionCheck(panel, checks, "Count seconds from 90", "cooldown90",
-        "Switch from minutes to seconds at 90 seconds remaining instead of 60.")
+        "Switch from minutes to seconds at 90s instead of 60s.")
     cd90:SetPoint("TOPLEFT", largeNumbers, "BOTTOMLEFT", 0, -6)
 
     -- ── Keybind text ─────────────────────────────────────────────────────────
@@ -601,13 +559,7 @@ local function buildLayoutPanel(parent)
     -- button and the set entries in its menu, so the two always match.
     local setNameHdr = sectionHeader(panel, "Set Name Text", fontBox, 18)
 
-    local setNameNote = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    setNameNote:SetPoint("TOPLEFT", setNameHdr, "BOTTOMLEFT", 0, -14)
-    setNameNote:SetWidth(520)
-    setNameNote:SetJustifyH("LEFT")
-    UI.tint(setNameNote, C.textGrey)
-    setNameNote:SetText("The name on the set button, and on each set in the menu it opens. "
-        .. "Offsets are from the bottom edge of the button.")
+    UI.infoIcon(setNameHdr, "The name on the set button and on each set in its menu. Offsets are from the button's bottom edge.")
 
     local setNameBox = buildFontOptions(panel, {
         defaults   = SET_NAME_FONT_DEFAULT,
@@ -617,7 +569,7 @@ local function buildLayoutPanel(parent)
         labelWidth = 120,
         sizeMax    = 30,
     })
-    setNameBox:SetPoint("TOPLEFT", setNameNote, "BOTTOMLEFT", 0, -10)
+    setNameBox:SetPoint("TOPLEFT", setNameHdr, "BOTTOMLEFT", 0, -10)
 
     -- ── This Bar ─────────────────────────────────────────────────────────────
     -- A dropdown picks a bar; the steppers below edit whichever is picked.
@@ -697,8 +649,7 @@ local function buildLayoutPanel(parent)
     resetMenu:SetScript("OnClick", function() IR.ResetMenuPosition(selected) end)
     resetMenu:HookScript("OnEnter", function(self)
         IR.OnTooltip(self, "Reset Menu Placement",
-            "Put this bar's pop-out menu back above its button, growing upwards.\n\n"
-            .. "Drag a menu to snap it to any side of the button; right-click the menu's background to flip which way it grows.")
+            "Reset this bar's menu to above its button, growing upwards.\n\nDrag a menu to re-anchor it; right-click it to flip its direction.")
     end)
     resetMenu:HookScript("OnLeave", function() GameTooltip:Hide() end)
 
@@ -770,7 +721,7 @@ local function buildEventRow(parent, def)
     name:SetPoint("LEFT", 0, 0)
     name:HookScript("OnEnter", function(self)
         IR.OnTooltip(self, def.name, def.desc
-            .. "\n\nPick a set on the right and this switches itself on; clear the set and it switches off.")
+            .. "\n\nPick a set on the right to turn this on; clear it to turn it off.")
     end)
     name:HookScript("OnLeave", function() GameTooltip:Hide() end)
 
@@ -778,9 +729,7 @@ local function buildEventRow(parent, def)
     back:SetPoint("LEFT", EV_BACK_X, 0)
     back:HookScript("OnEnter", function(self)
         IR.OnTooltip(self, "Put Gear Back",
-            "When the event ends, put back whatever the set replaced.\n\n"
-            .. "With this off the set simply stays on until something else takes it off — useful when "
-            .. "one event's set is meant to be your new resting gear rather than a temporary swap.")
+            "When the event ends, re-equip what the set replaced.\n\nOff: the set stays on until something else replaces it.")
     end)
     back:HookScript("OnLeave", function() GameTooltip:Hide() end)
 
@@ -825,22 +774,13 @@ local function buildEventsPanel(parent)
 
     local hdr = sectionHeader(panel, "Automatic Sets")
 
-    local blurb = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    blurb:SetPoint("TOPLEFT", hdr, "BOTTOMLEFT", 0, -14)
-    blurb:SetWidth(520)
-    blurb:SetJustifyH("LEFT")
-    UI.tint(blurb, C.textGrey)
-    blurb:SetText(
-        "Point an event at a set and it's worn while that event lasts. Events stack, so dismounting "
-        .. "in a city lands you in the city set.\n"
-        .. "|cffffffffEquipping a set yourself always wins.|r")
+    UI.infoIcon(hdr, "Point an event at a set to wear it while the event lasts. Events stack, so dismounting in a city gives you the city set.\nEquipping a set yourself always wins.")
 
     local master = createCheckbox(panel, "Enable events", 200)
-    master:SetPoint("TOPLEFT", blurb, "BOTTOMLEFT", 0, -12)
+    master:SetPoint("TOPLEFT", hdr, "BOTTOMLEFT", 0, -12)
     master:HookScript("OnEnter", function(self)
         IR.OnTooltip(self, "Enable Events",
-            "The master switch for everything on this tab. Turning it off gives back any gear an event "
-            .. "is currently holding and stops all of them; the rows below keep their settings.")
+            "Master switch for all events. Off: gives back any gear an event is holding. Event settings are kept.")
     end)
     master:HookScript("OnLeave", function() GameTooltip:Hide() end)
 
@@ -929,7 +869,7 @@ local function buildItemRackPanel(parent)
     end
     lockCB:HookScript("OnEnter", function(self)
         IR.OnTooltip(self, "Lock Bars",
-            "Stop Item Rack's bars and menus being dragged, and hide their control buttons. Edit Mode still moves them.")
+            "Lock bars and menus in place and hide their control buttons. Edit Mode can still move them.")
     end)
     lockCB:HookScript("OnLeave", function() GameTooltip:Hide() end)
     IR.RegisterLockCheckbox(lockCB)

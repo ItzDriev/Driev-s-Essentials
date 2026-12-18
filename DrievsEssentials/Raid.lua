@@ -15,6 +15,20 @@ local function raidSettings()
     return addon.db and addon.db.settings and addon.db.settings.raid
 end
 
+-- Class filter at the top of the Raid tab. Off: the tab applies to every class.
+-- On: only to the classes ticked in s.classes (none ticked = none at all).
+local function classAllowed(s)
+    if not s.classFilter then return true end
+    local _, token = UnitClass("player")
+    return token ~= nil and type(s.classes) == "table" and s.classes[token] == true
+end
+
+-- The master switch, narrowed by the class filter. Every raid-tab setting reads
+-- this rather than s.enabled, so a filtered-out class behaves as "master off".
+local function raidActive(s)
+    return s and s.enabled and classAllowed(s) or false
+end
+
 -- Leading a raid needs the very things these settings turn off — friendly names
 -- to spot who's out of position, chat bubbles to read a callout going past. So
 -- either rank can opt the whole block out. Both off by default: the settings
@@ -25,7 +39,7 @@ end
 -- "not a plain member" gate.
 local function rankSuppressed()
     local s = raidSettings()
-    if not s or not s.enabled then return false end
+    if not raidActive(s) then return false end
     if s.skipIfLeader and UnitIsGroupLeader and UnitIsGroupLeader("player") then
         return true
     end
@@ -45,7 +59,7 @@ local function effectiveRaidLike()
     if rankSuppressed() then return false end
     if S.isInRaidInstance() then return true end
     local s = raidSettings()
-    if s and s.enabled and s.debug and S.getInstanceType() == "party" then return true end
+    if raidActive(s) and s.debug and S.getInstanceType() == "party" then return true end
     return false
 end
 
@@ -62,7 +76,7 @@ end
 local function desiredInteractCVar()
     local s = raidSettings()
     if not s then return nil end
-    if s.enabled and s.disableInteractKey and effectiveRaidLike() then
+    if raidActive(s) and s.disableInteractKey and effectiveRaidLike() then
         return INTERACT_OFF
     end
     local inFelwood = isInFelwood()
@@ -120,8 +134,9 @@ local pendingApply = false
 local function applyRaidCvars()
     local s = raidSettings()
     if not s then return end
-    local disableNames   = s.enabled and s.disableNames
-    local disableBubbles = s.enabled and s.disableChatBubbles
+    local active = raidActive(s)
+    local disableNames   = active and s.disableNames
+    local disableBubbles = active and s.disableChatBubbles
     local nameVal = disableNames and 0 or 1
     for _, cvar in ipairs(NAMES_CVARS) do SetCVar(cvar, nameVal) end
     SetCVar("chatBubbles", disableBubbles and 0 or 1)
@@ -130,11 +145,59 @@ end
 local function revertRaidCvars()
     local s = raidSettings()
     if not s then return end
-    if s.enabled and s.disableNames then
+    local active = raidActive(s)
+    if active and s.disableNames then
         for _, cvar in ipairs(NAMES_CVARS) do SetCVar(cvar, 1) end
     end
-    if s.enabled and s.disableChatBubbles then
+    if active and s.disableChatBubbles then
         SetCVar("chatBubbles", 1)
+    end
+end
+
+-- ── Camera distance ───────────────────────────────────────────────────────
+-- One max-zoom factor inside raids, another everywhere else. Same baseline idea
+-- as the interact key: capture the player's own value before the first override
+-- and hand it back once the feature (or the whole tab) is switched off. Account-
+-- wide because the "outside" value is applied nearly all the time, so a local
+-- would capture our own override as the baseline after a relog.
+local CAMERA_CVAR = "cameraDistanceMaxZoomFactor"
+local CAMERA_MIN, CAMERA_MAX = 1.0, 4.0
+
+local function cameraBaseline()
+    return type(DrievSettingsDB) == "table" and DrievSettingsDB.cameraBaseline or nil
+end
+
+local function setCameraBaseline(v)
+    if type(DrievSettingsDB) == "table" then DrievSettingsDB.cameraBaseline = v end
+end
+
+local function clampCamera(v)
+    v = tonumber(v)
+    if not v then return nil end
+    return math.min(CAMERA_MAX, math.max(CAMERA_MIN, v))
+end
+
+local function desiredCamera()
+    local s = raidSettings()
+    local c = s and s.camera
+    if not (raidActive(s) and type(c) == "table" and c.enabled) then return nil end
+    if effectiveRaidLike() then return clampCamera(c.inRaid or 1.5) end
+    return clampCamera(c.outside or 4.0)
+end
+
+local function applyCamera()
+    local S = addon.State
+    if not (S and S.isReady()) then return end
+    local want  = desiredCamera()
+    local saved = cameraBaseline()
+    if want then
+        if not saved then
+            setCameraBaseline(tonumber(GetCVar(CAMERA_CVAR)) or CAMERA_MIN)
+        end
+        if tonumber(GetCVar(CAMERA_CVAR)) ~= want then SetCVar(CAMERA_CVAR, want) end
+    elseif saved then
+        SetCVar(CAMERA_CVAR, saved)
+        setCameraBaseline(nil)
     end
 end
 
@@ -146,6 +209,7 @@ local function refresh()
     pendingApply = false
     if effectiveRaidLike() then applyRaidCvars() else revertRaidCvars() end
     applyInteractKey()
+    applyCamera()
 end
 
 -- Retry deferred CVars once combat ends.
@@ -168,4 +232,6 @@ end)
 addon.Raid = {
     refresh      = refresh,
     onStateReady = refresh,
+    CAMERA_MIN   = CAMERA_MIN,
+    CAMERA_MAX   = CAMERA_MAX,
 }

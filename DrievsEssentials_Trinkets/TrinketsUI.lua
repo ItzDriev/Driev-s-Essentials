@@ -324,16 +324,13 @@ local function buildMenuOrderList(parent)
     header:SetText("Menu Display Order")
     UI.tint(header, C.red)
 
-    local desc = container:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    desc:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -4)
-    desc:SetText("Drag items to reorder. New trinkets are added automatically when scanned.")
-    UI.tint(desc, C.textGrey)
+    UI.infoIcon(header, "Drag items to reorder. New trinkets are added automatically.")
 
     local rows     = {}
     local selected = nil
     local dragCtx  = {}   -- populated after rebuildRows/selectRow exist
 
-    local listBG, sf, sc, updateThumb = makeListBox(container, desc, rows)
+    local listBG, sf, sc, updateThumb = makeListBox(container, header, rows)
 
     local function getData()
         return addon.Trinkets and addon.Trinkets.getData and addon.Trinkets.getData()
@@ -838,7 +835,7 @@ end
 -- Carried by the dropdown button only — repeating it on all four option rows
 -- would bury the per-option text it's meant to introduce.
 local TRIGGER_OVERVIEW =
-    "Trigger decides when a ticked boss's trinkets queue. The default is Boss at 75%; In Combat (encounter + combat, plus the safeguard delay at the top of this tab), Encounter Start and Encounter End are the alternatives. Whenever it fires, the Main trinkets swap in first; the Soft trinkets follow once the Main trinket has been used and its effect has expired."
+    "When a ticked boss's trinkets queue. Default: Boss at 75%.\n\nMain trinkets swap in first; Soft trinkets follow once the Main trinket's effect expires."
 
 -- Hover help for one trigger option, from the paragraphs Trinkets.lua stores
 -- alongside the behaviour. Shown by both the picker rows and the dropdown
@@ -990,6 +987,13 @@ local function buildSpecificAutoQueuePanel(parent, getTData)
 
     local refreshers = {}
 
+    -- Everything on this tab reads through here: the profile's trinkets block,
+    -- or this character's own copy when "Character specific" is ticked.
+    local function getEData()
+        if addon.TrinketsEncData and addon.db then return addon.TrinketsEncData() end
+        return getTData()
+    end
+
     local function entry(d, id, create)
         if not d then return nil end
         d.encounters = d.encounters or {}
@@ -1010,11 +1014,25 @@ local function buildSpecificAutoQueuePanel(parent, getTData)
     -- line up the instant a pull starts. It requires them to hold TRUE CONTINUOUSLY
     -- for its duration; any combat drop restarts it. Other triggers fire on a single
     -- moment a delay could only make them miss.
+    --
+    -- Above it, the per-character switch. Flipping it swaps which table every
+    -- widget below reads, so it re-runs the refreshers straight away.
+    local perCharCB = createCheckbox(shell, "Character specific", 260,
+        "Keep this tab's setup for this character only, instead of the profile.\n\nFirst tick copies the profile's setup. Unticking returns to the profile; this character's copy is kept.")
+    perCharCB:SetPoint("TOPLEFT", shell, "TOPLEFT", 14, -12)
+    perCharCB.OnChange = function(_, checked)
+        if addon.TrinketsSetEncPerChar then addon.TrinketsSetEncPerChar(checked) end
+        for _, fn in ipairs(refreshers) do fn() end
+    end
+    refreshers[#refreshers + 1] = function()
+        perCharCB:SetChecked(addon.TrinketsEncPerChar and addon.TrinketsEncPerChar() or false)
+    end
+
     local delayCB = createCheckbox(shell,
         "Safeguard delay (In Combat trigger): require encounter + combat simultaneously", 520)
-    delayCB:SetPoint("TOPLEFT", shell, "TOPLEFT", 14, -12)
+    delayCB:SetPoint("TOPLEFT", perCharCB, "BOTTOMLEFT", 0, -8)
     delayCB.OnChange = function(_, checked)
-        local d = getTData(); if d then d.encQueueDelayEnabled = checked end
+        local d = getEData(); if d then d.encQueueDelayEnabled = checked end
     end
 
     local delayRow = CreateFrame("Frame", nil, shell)
@@ -1029,8 +1047,8 @@ local function buildSpecificAutoQueuePanel(parent, getTData)
     local delayStepper = buildStepper(delayRow, {
         min = 0.1, max = 30, step = 0.5, valueWidth = 34,
         format = function(v) return string.format("%.1f", v) end,
-        get = function() local d = getTData(); return (d and d.encQueueDelaySeconds) or 5.0 end,
-        set = function(v) local d = getTData(); if d then d.encQueueDelaySeconds = v end end,
+        get = function() local d = getEData(); return (d and d.encQueueDelaySeconds) or 5.0 end,
+        set = function(v) local d = getEData(); if d then d.encQueueDelaySeconds = v end end,
     })
     delayStepper:SetPoint("LEFT", delayLbl, "RIGHT", 8, 0)
 
@@ -1039,7 +1057,7 @@ local function buildSpecificAutoQueuePanel(parent, getTData)
     delaySec:SetText("s"); UI.tint(delaySec, C.textDim)
 
     refreshers[#refreshers + 1] = function()
-        local d = getTData()
+        local d = getEData()
         delayCB:SetChecked(d and d.encQueueDelayEnabled or false)
         delayStepper.Refresh()
     end
@@ -1113,7 +1131,7 @@ local function buildSpecificAutoQueuePanel(parent, getTData)
         local cb = createCheckbox(inner, "", 18)
         cb:SetPoint("TOPLEFT", inner, "TOPLEFT", xOff, -y)
         cb.OnChange = function(_, checked)
-            local d = getTData(); if not d then return end
+            local d = getEData(); if not d then return end
             entry(d, boss.id, true).enabled = checked or nil
             prune(d, boss.id)
         end
@@ -1134,8 +1152,8 @@ local function buildSpecificAutoQueuePanel(parent, getTData)
         local list = function() return registeredTrinkets(getTData()) end
         local function fieldDD(field, px, py)
             local dd = createTrinketDropdown(inner, DD_W,
-                function() local e = entry(getTData(), boss.id); return e and e[field] end,
-                function(id) local d = getTData(); if not d then return end
+                function() local e = entry(getEData(), boss.id); return e and e[field] end,
+                function(id) local d = getEData(); if not d then return end
                     entry(d, boss.id, true)[field] = id; prune(d, boss.id) end,
                 list)
             dd:SetPoint("TOPLEFT", inner, "TOPLEFT", px, -py)
@@ -1151,15 +1169,15 @@ local function buildSpecificAutoQueuePanel(parent, getTData)
         -- across the two sub-rows. Picking the default writes nil rather than the
         -- string, so a boss row you set and set back prunes itself away.
         local trigDD = createTriggerDropdown(inner, TRIG_W,
-            function() local e = entry(getTData(), boss.id); return e and e.trigger end,
-            function(v) local d = getTData(); if not d then return end
+            function() local e = entry(getEData(), boss.id); return e and e.trigger end,
+            function(v) local d = getEData(); if not d then return end
                 entry(d, boss.id, true).trigger =
                     (v ~= addon.TRINKET_ENC_TRIGGER_DEFAULT) and v or nil
                 prune(d, boss.id) end)
         trigDD:SetPoint("TOPLEFT", inner, "TOPLEFT", trigX, -(y + SUBROW / 2))
 
         refreshers[#refreshers + 1] = function()
-            local e = entry(getTData(), boss.id)
+            local e = entry(getEData(), boss.id)
             cb:SetChecked(e and e.enabled or false)
             mainTopDD.Refresh(); softTopDD.Refresh()
             mainBotDD.Refresh(); softBotDD.Refresh()
@@ -1177,13 +1195,13 @@ local function buildSpecificAutoQueuePanel(parent, getTData)
         if raid.key == "debug" then
             local dbgEnableCB = createCheckbox(inner,
                 "Enable Debug module (The Stockades encounters)", 380,
-                "For testing: configure trinkets for The Stockades bosses, then run the dungeon. These only auto-queue while this is ticked.")
+                "Testing: set trinkets for The Stockades bosses, then run it. Only auto-queues while ticked.")
             dbgEnableCB:SetPoint("TOPLEFT", inner, "TOPLEFT", 8, -y)
             dbgEnableCB.OnChange = function(_, checked)
-                local d = getTData(); if d then d.debugEncounters = checked or nil end
+                local d = getEData(); if d then d.debugEncounters = checked or nil end
             end
             refreshers[#refreshers + 1] = function()
-                local d = getTData()
+                local d = getEData()
                 dbgEnableCB:SetChecked(d and d.debugEncounters or false)
             end
             y = y + 30
@@ -1276,15 +1294,10 @@ local function buildTrinketsPanel(parent)
     dispHeader:SetText("Trinket Menu")
     UI.tint(dispHeader, C.red)
 
-    local dispDesc = displayPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    dispDesc:SetPoint("TOPLEFT", dispHeader, "BOTTOMLEFT", 0, -4)
-    dispDesc:SetText("Shows your two equipped trinket slots as clickable buttons.\nLeft-click uses the trinket. Hover to open the bag menu for swapping.")
-    UI.tint(dispDesc, C.textGrey)
-    dispDesc:SetJustifyH("LEFT")
-    dispDesc:SetWidth(380)
+    UI.infoIcon(dispHeader, "Shows your two equipped trinket slots as buttons. Left-click uses a trinket; hover to open the bag menu for swapping.")
 
     local enableCB = createCheckbox(displayPanel, "Enable Trinket Menu", 260)
-    enableCB:SetPoint("TOPLEFT", dispDesc, "BOTTOMLEFT", 0, -14)
+    enableCB:SetPoint("TOPLEFT", dispHeader, "BOTTOMLEFT", 0, -14)
     enableCB.OnChange = function(_, checked)
         local d = getTData(); if d then d.enabled = checked end
         if addon.Trinkets then addon.Trinkets.applyVisibility() end
@@ -1309,7 +1322,7 @@ local function buildTrinketsPanel(parent)
     end
 
     local dockedCB = createCheckbox(displayPanel, "Keep bag menu docked to display frame", 340,
-        "When docked, drag the bag menu around the display in Move UI mode — it snaps to whichever corner is closest and stays anchored there.")
+        "When docked, drag the bag menu in Move UI mode; it snaps to the nearest corner.")
     dockedCB:SetPoint("TOPLEFT", alwaysShowCB, "BOTTOMLEFT", 0, -6)
     dockedCB.OnChange = function(_, checked)
         local d = getTData(); if d then d.menuDocked = checked end
@@ -1466,10 +1479,10 @@ local function buildTrinketsPanel(parent)
     local applyDisplayLayout = function() if addon.Trinkets then addon.Trinkets.layoutDisplay() end end
 
     local dispOrientRow, refreshDispOrientation = buildOrientRow("displayOrientation", applyDisplayLayout,
-        "Horizontal puts the two trinket slots side by side. Vertical stacks them, the Top slot above the Bottom one.")
+        "Horizontal: side by side. Vertical: Top above Bottom.")
 
     local dispReverseCB = createCheckbox(displayPanel, "Reverse order (bottom trinket first)", 300,
-        "Put the Bottom trinket slot first: on the left when horizontal, on top when vertical.")
+        "Put the Bottom slot first (left, or on top).")
     dispReverseCB.OnChange = function(_, checked)
         local d = getTData(); if d then d.displayReverse = checked end
         applyDisplayLayout()
@@ -1729,7 +1742,7 @@ local function buildTrinketsPanel(parent)
 
     local watchdogCB = createCheckbox(displayPanel,
         "Auto re-queue failed trinket swaps (watchdog)", 340,
-        "When a swap silently fails (e.g. a frame-long combat drop too short for the swap to go out), the stuck grayed-out trinket is always auto-recovered. This option additionally re-queues the failed swap to retry automatically.")
+        "Stuck greyed-out trinkets from failed swaps are always recovered. This also retries the failed swap.")
     watchdogCB:SetPoint("TOPLEFT", notifyCB, "BOTTOMLEFT", 0, -6)
     watchdogCB.OnChange = function(_, checked)
         local d = getTData(); if d then d.swapWatchdog = checked end
@@ -1796,7 +1809,7 @@ local function buildTrinketsPanel(parent)
         function(v) setModifier("softQueueMod", "swapMod", "Swap slots modifier", v) end,
         nil,
         "Soft queue modifier",
-        "Hold this modifier and click a trinket in the bag menu to Soft queue it. It swaps in only once your current trinket has been used and its effect has run out. Shown as a yellow-bordered icon in the bottom-right corner.")
+        "Hold this and click a bag-menu trinket to Soft queue it: it swaps in once your current trinket's effect runs out. Shown with a yellow border, bottom-right.")
     softQDD:SetPoint("LEFT", softQLbl, "RIGHT", 8, 0)
 
     -- ── Swap slots modifier ─────────────────────────────────────────────────────
@@ -1814,12 +1827,12 @@ local function buildTrinketsPanel(parent)
         function(v) setModifier("swapMod", "softQueueMod", "Soft queue modifier", v) end,
         nil,
         "Swap slots modifier",
-        "Hold this modifier and click a worn trinket to swap your Top and Bottom slot trinkets around.")
+        "Hold this and click a worn trinket to swap your Top and Bottom trinkets.")
     swapDD:SetPoint("LEFT", swapLbl, "RIGHT", 8, 0)
 
     local kbModCB = createCheckbox(displayPanel,
         "Trinket keybind can trigger the modifier actions too", 380,
-        "Off (default): soft queue and slot swap need an actual mouse click on a trinket button. Holding the modifier while pressing the trinket keybind just uses the trinket — which is what you want when the bind itself contains that modifier, e.g. Shift-T.\n\nOn: the keybind triggers the modifier actions as well, so holding the modifier and pressing it soft-queues or swaps instead of using the trinket.")
+        "Off: soft queue and slot swap need a mouse click; the keybind just uses the trinket (useful if the bind includes the modifier, e.g. Shift-T).\n\nOn: the keybind also triggers them.")
     kbModCB:SetPoint("TOPLEFT", swapRow, "BOTTOMLEFT", 0, -14)
     kbModCB.OnChange = function(_, checked)
         local d = getTData(); if d then d.modKeybindActions = checked end
@@ -1974,15 +1987,11 @@ local function buildTrinketsPanel(parent)
     kbHeader:SetText("Keybinds")
     UI.tint(kbHeader, C.red)
 
-    local kbDesc = displayPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    kbDesc:SetPoint("TOPLEFT", kbHeader, "BOTTOMLEFT", 0, -4)
-    kbDesc:SetText("Set a keybind for using the Top/Bottom slot\nLeft-click to open bind menu for key/mouse, Right-click to clear the keybind")
-    UI.tint(kbDesc, C.textGrey)
-    kbDesc:SetJustifyH("LEFT")
+    UI.infoIcon(kbHeader, "Keybinds to use the Top and Bottom trinket. Left-click a button to bind a key or mouse button, right-click to clear it.")
 
     local kbBindBtns = {}
     local kbSlotLbls = {}
-    local prevKbAnchor = kbDesc
+    local prevKbAnchor = kbHeader
     for which = 0, 1 do
         local action   = "CLICK DrievTrinketBtn"..which..":LeftButton"
         local slotName = (which == 0) and "Use Top Slot" or "Use Bottom Slot"
